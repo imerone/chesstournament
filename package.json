@@ -1,0 +1,61 @@
+{
+  "name": "narxoz-chess",
+  "version": "1.0.0",
+  "description": "Narxoz Chess — Team Round Robin Tournament Manager",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "node scripts/embed-fonts.mjs && npm run electron:build",
+    "build:fonts": "node scripts/embed-fonts.mjs",
+    "preview": "vite preview",
+    "electron:dev": "concurrently -k \"tsc -p electron/tsconfig.json -w\" \"vite\" \"wait-on tcp:5173 && electron dist-electron/main.js\"",
+    "electron:build": "tsc -p electron/tsconfig.json && vite build && electron-builder"
+  },
+  "dependencies": {
+    "date-fns": "^3.3.1",
+    "dejavu-fonts-ttf": "^2.37.3",
+    "jspdf": "^2.5.1",
+    "jspdf-autotable": "^3.8.1",
+    "lucide-react": "^0.323.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-router-dom": "^6.22.0",
+    "uuid": "^9.0.1",
+    "zustand": "^4.5.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.7",
+    "@types/react": "^18.2.55",
+    "@types/react-dom": "^18.2.19",
+    "@types/uuid": "^9.0.8",
+    "@vitejs/plugin-react": "^4.2.1",
+    "concurrently": "^8.2.2",
+    "electron": "^28.2.1",
+    "electron-builder": "^24.9.1",
+    "png-to-ico": "^3.0.1",
+    "typescript": "^5.3.3",
+    "vite": "^5.1.0",
+    "wait-on": "^7.2.0"
+  },
+  "build": {
+    "appId": "com.narxoz.chess",
+    "productName": "Narxoz Chess",
+    "files": [
+      "dist/**",
+      "dist-electron/**",
+      "public/**",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "public/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

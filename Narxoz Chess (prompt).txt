@@ -1,0 +1,941 @@
+# NARXOZ CHESS TOURNAMENT MANAGER - ULTIMATE TECHNICAL SPECIFICATION v3.0
+
+================================================================================
+                              EXECUTIVE SUMMARY
+================================================================================
+
+A production-grade Electron desktop application for managing team-based round-robin 
+chess tournaments with complete Russian localization. This system implements 
+FIDE-compliant pairing algorithms (Berger Tables), multi-window live displays, 
+and PhD-level professional reporting capabilities with university red theme branding.
+
+CRITICAL: Every interface element, report, and document must be in Russian language.
+This is NOT a demo, NOT a tutorial, and NOT a half-working app.
+This must be a real tournament tool used by arbiters.
+
+================================================================================
+                         TECHNOLOGY STACK
+================================================================================
+
+• Electron (desktop shell)
+• React + TypeScript (frontend)  
+• Local database (JSON / localStorage / SQLite)
+• jsPDF + jspdf-autotable (PDF generation with Cyrillic support)
+
+================================================================================
+                    DESIGN PHILOSOPHY & VISUAL IDENTITY
+================================================================================
+
+## University Red Theme Color Palette
+
+Primary Red:      #C41E3A  (University Red - main brand color)
+Dark Red:         #8B0000  (headers, emphasis)
+Light Red:        #DC143C  (hover states, accents)
+Background:       #FFFFFF  (clean white)
+Secondary Gray:   #F5F5F5  (subtle backgrounds)
+Text Primary:     #212529  (dark gray, high contrast)
+Text Secondary:   #6C757D  (medium gray)
+Success Green:    #28A745  (win indicators)
+Warning Yellow:   #FFC107  (draw indicators)
+Error Red:        #DC3545  (loss indicators)
+
+## Professional Design Principles
+
+• Academic Elegance: Clean, sophisticated layouts reminiscent of academic publications
+• High Information Density: Maximum data visibility without clutter
+• Print-Ready Quality: All exports must be publication-grade
+• Accessibility: WCAG 2.1 AA compliance minimum
+• Responsive Grid: Consistent 12-column grid system
+• Typography Hierarchy: Clear visual structure using size, weight, and spacing
+
+## Typography Standards (Russian Language Font Requirements)
+
+Primary Font:    "PT Sans" or "Roboto" (excellent Cyrillic support)
+Heading Font:    "PT Serif" or "Roboto Slab" (professional, academic feel)
+Monospace:       "PT Mono" or "Roboto Mono" (for desk numbers, codes)
+
+Font Sizes:
+H1 (Main Titles):  32px, bold, #C41E3A
+H2 (Section):      24px, bold, #212529
+H3 (Subsections):  18px, semibold, #212529
+Body Text:         16px, regular, #212529
+Small Text:        14px, regular, #6C757D
+Captions:          12px, regular, #6C757D
+
+## UI Component Specifications
+
+### Buttons
+
+Primary Button (Red):
+  background: #C41E3A
+  color: #FFFFFF
+  padding: 12px 24px
+  border-radius: 6px
+  font-weight: 600
+  box-shadow: 0 2px 4px rgba(196, 30, 58, 0.2)
+  hover: background: #8B0000
+  active: box-shadow: inset 0 2px 4px rgba(0,0,0,0.2)
+
+Secondary Button (Outlined):
+  background: transparent
+  color: #C41E3A
+  border: 2px solid #C41E3A
+  padding: 10px 22px
+  border-radius: 6px
+  font-weight: 600
+  hover: background: #C41E3A, color: #FFFFFF
+
+Ghost Button:
+  background: transparent
+  color: #6C757D
+  padding: 10px 16px
+  hover: background: #F5F5F5
+
+Danger Button:
+  background: #DC3545
+  color: #FFFFFF
+
+### Input Fields
+
+Text Input:
+  border: 1px solid #DEE2E6
+  border-radius: 4px
+  padding: 10px 14px
+  font-size: 16px
+  focus: border-color: #C41E3A, box-shadow: 0 0 0 3px rgba(196, 30, 58, 0.1)
+  error: border-color: #DC3545
+
+### Cards & Panels
+
+Card:
+  background: #FFFFFF
+  border: 1px solid #DEE2E6
+  border-radius: 8px
+  padding: 20px
+  box-shadow: 0 1px 3px rgba(0,0,0,0.05)
+
+Panel Header (Red):
+  background: linear-gradient(135deg, #C41E3A 0%, #8B0000 100%)
+  color: #FFFFFF
+  padding: 16px 20px
+  border-radius: 8px 8px 0 0
+  font-weight: 600
+
+### Tables
+
+Table:
+  width: 100%
+  border-collapse: collapse
+  
+Table Header:
+  background: #C41E3A
+  color: #FFFFFF
+  padding: 12px 16px
+  font-weight: 600
+  text-align: left
+  border-bottom: 2px solid #8B0000
+
+Table Row:
+  border-bottom: 1px solid #DEE2E6
+  hover: background: #F8F9FA
+
+Table Cell:
+  padding: 12px 16px
+  
+Alternating Rows:
+  even: background: #FFFFFF
+  odd: background: #FAFAFA
+
+### Status Indicators
+
+Badge (Active):
+  background: #28A745
+  color: #FFFFFF
+  padding: 4px 12px
+  border-radius: 12px
+  font-size: 12px
+  font-weight: 600
+
+Badge (Locked):
+  background: #FFC107
+  color: #212529
+
+Badge (Completed):
+  background: #6C757D
+  color: #FFFFFF
+
+Color Circle (White):
+  width: 16px, height: 16px
+  border-radius: 50%
+  background: #FFFFFF
+  border: 2px solid #212529
+
+Color Circle (Black):
+  background: #212529
+  border: none
+
+================================================================================
+                      COMPLETE RUSSIAN LOCALIZATION
+================================================================================
+
+CRITICAL: Every single text element, label, button, message, tooltip, and document 
+must be in Russian. No English allowed anywhere in the user-facing application.
+
+## Translation Dictionary
+
+### Application Structure
+Application Name:     "Менеджер Шахматных Турниров"
+Home:                 "Главная"
+Tournament Setup:     "Настройка турнира"
+Teams:                "Команды"
+Players:              "Игроки"
+Rounds:               "Туры"
+Standings:            "Таблица"
+Reports:              "Отчёты"
+Settings:             "Настройки"
+Help:                 "Справка"
+Exit:                 "Выход"
+
+### Tournament Setup Terms
+Tournament Name:      "Название турнира"
+Venue:                "Место проведения"
+Start Date:           "Дата начала"
+End Date:             "Дата окончания"
+Arbiter:              "Главный судья"
+Organization:         "Организация"
+Organization Name:    "Название организации"
+Number of Teams:      "Количество команд"
+Black Handicap:       "Компенсация чёрным (БХ)"
+Enable Black Handicap: "Включить компенсацию чёрным"
+Points for Black:     "Очков за игру чёрными"
+
+### Team Management
+Add Team:             "Добавить команду"
+Edit Team:            "Редактировать команду"
+Delete Team:          "Удалить команду"
+Team Name:            "Название команды"
+Team Code:            "Код команды"
+Number of Players:    "Количество игроков"
+Player List:          "Список игроков"
+Desk Number:          "Номер доски"
+Player Name:          "Имя игрока"
+
+### Round Management
+Current Round:        "Текущий тур"
+Round:                "Тур"
+Previous Round:       "Предыдущий тур"
+Next Round:           "Следующий тур"
+Lock Round:           "Закрыть тур"
+Unlock Round:         "Открыть тур"
+Generate Rounds:      "Сгенерировать туры"
+Start Time:           "Время начала"
+Match:                "Матч"
+Game:                 "Партия"
+Desk:                 "Доска"
+White:                "Белые"
+Black:                "Чёрные"
+Result:               "Результат"
+Enter Result:         "Внести результат"
+
+### Results
+White Wins:           "Победа белых (1-0)"
+Black Wins:           "Победа чёрных (0-1)"
+Draw:                 "Ничья (½-½)"
+Double Forfeit:       "Обоюдная неявка (0-0)"
+White Forfeit:        "Неявка белых (+/−)"
+Black Forfeit:        "Неявка чёрных (−/+)"
+BYE:                  "БАЙ"
+
+### Standings Terms
+Team Standings:       "Командный зачёт"
+Individual Standings: "Личный зачёт"
+Desk Standings:       "Зачёт по доскам"
+Rank:                 "Место"
+Team:                 "Команда"
+Player:               "Игрок"
+Played:               "Сыграно"
+Won:                  "Выигрыши"
+Drawn:                "Ничьи"
+Lost:                 "Поражения"
+Match Points:         "Матчевые очки (МО)"
+Board Points:         "Очки на доске (ОД)"
+Game Points:          "Игровые очки"
+Score:                "Счёт"
+Sonneborn-Berger:     "Коэффициент Зоннеборна-Бергера (КЗБ)"
+Buchholz:             "Коэффициент Бухгольца (КБ)"
+Direct Encounter:     "Личная встреча"
+Tiebreaks:            "Дополнительные показатели"
+
+### Reports & Export
+Export:               "Экспорт"
+Print:                "Печать"
+Generate Report:      "Создать отчёт"
+Round Sheet:          "Бланк тура"
+Full Tournament Report: "Полный отчёт о турнире"
+Download PDF:         "Скачать PDF"
+Save as PDF:          "Сохранить как PDF"
+
+### System Messages
+Save:                 "Сохранить"
+Cancel:               "Отмена"
+Confirm:              "Подтвердить"
+Delete:               "Удалить"
+Edit:                 "Редактировать"
+Close:                "Закрыть"
+Open:                 "Открыть"
+Success:              "Успешно"
+Error:                "Ошибка"
+Warning:              "Внимание"
+Loading:              "Загрузка..."
+Saving:               "Сохранение..."
+Processing:           "Обработка..."
+
+### Validation Messages
+Required Field:       "Обязательное поле"
+Invalid Format:       "Неверный формат"
+Duplicate Entry:      "Запись уже существует"
+Minimum Teams Required: "Требуется минимум 2 команды"
+Desk Number Already Taken: "Номер доски уже занят"
+Cannot Modify Locked Round: "Невозможно изменить закрытый тур"
+Invalid Result:       "Неверный результат"
+Tournament Already Started: "Турнир уже начался"
+Confirm Delete Team:  "Вы уверены, что хотите удалить команду?"
+Confirm Delete Player: "Вы уверены, что хотите удалить игрока?"
+Unsaved Changes:      "Несохранённые изменения будут потеряны"
+
+================================================================================
+                    CORE REQUIREMENTS (NON-NEGOTIABLE)
+================================================================================
+
+## Tournament Type
+
+• TEAM ROUND ROBIN ONLY
+• No Swiss
+• No Knockout  
+• No "maybe later"
+• One system, perfected
+
+================================================================================
+                   TEAM ROUND ROBIN LOGIC (CRITICAL)
+================================================================================
+
+## Teams & Desks
+
+Each team has fixed desk players:
+  desk 1 < desk 2 < desk 3 < ... < desk N
+
+• Desk numbers are IMMUTABLE
+• Desk numbers come ONLY from player registration
+• Desk numbers are NEVER generated dynamically
+
+## Pairings
+
+• Pairings are generated using Berger Tables (Circle Method) at TEAM level
+• Every team plays every other team exactly once
+• If team count is odd → exactly one BYE per round
+
+## Desk Matching (STRICT — CRITICAL RULE)
+
+⚠️ ONLY THE SAME DESK PLAYERS CAN PLAY WITH EACH OTHER ⚠️
+
+For every team-vs-team match:
+  Team A desk 1 vs Team B desk 1
+  Team A desk 2 vs Team B desk 2
+  Team A desk 3 vs Team B desk 3
+  Team A desk 4 vs Team B desk 4
+  ...
+
+EXAMPLE: If Team Alpha has players on desks 1,2,3,4 and Team Beta has players on desks 1,2,3,4:
+  - Alpha Desk 1 ONLY plays against Beta Desk 1
+  - Alpha Desk 2 ONLY plays against Beta Desk 2
+  - Alpha Desk 3 ONLY plays against Beta Desk 3
+  - Alpha Desk 4 ONLY plays against Beta Desk 4
+
+🚫 No cross-desk pairing (Desk 1 NEVER plays Desk 2, 3, or 4)
+🚫 No desk reindexing
+🚫 No desk counters
+
+================================================================================
+                   COLOR ASSIGNMENT (MATHEMATICALLY CORRECT)
+================================================================================
+
+## Core Principle: Balanced Color Distribution Per Round
+
+In EVERY round, for a team with N players:
+• Half the players (N/2) play WHITE
+• Half the players (N/2) play BLACK
+
+Example with 4 players per team in Round 1:
+• Desk 1: WHITE
+• Desk 2: BLACK
+• Desk 3: WHITE
+• Desk 4: BLACK
+→ Result: 2 White, 2 Black per team
+
+## Color Alternation Across Rounds (Per Player)
+
+Each player ALTERNATES colors from round to round:
+
+┌────────┬───────┬───────┬───────┬───────┬───────┬───────┐
+│ Player │ Rnd 1 │ Rnd 2 │ Rnd 3 │ Rnd 4 │ Rnd 5 │ Rnd 6 │
+├────────┼───────┼───────┼───────┼───────┼───────┼───────┤
+│ Desk 1 │   W   │   B   │   W   │   B   │   W   │   B   │
+│ Desk 2 │   B   │   W   │   B   │   W   │   B   │   W   │
+│ Desk 3 │   W   │   B   │   W   │   B   │   W   │   B   │
+│ Desk 4 │   B   │   W   │   B   │   W   │   B   │   W   │
+└────────┴───────┴───────┴───────┴───────┴───────┴───────┘
+
+Pattern:
+• Odd desks (1, 3, 5...): Start WHITE, then alternate W-B-W-B-W-B...
+• Even desks (2, 4, 6...): Start BLACK, then alternate B-W-B-W-B-W...
+
+## Mandatory Formula
+
+if ((roundNumber + deskNumber) % 2 === 0) {
+  homeTeamDesk = WHITE
+} else {
+  homeTeamDesk = BLACK
+}
+
+## Formula Verification Examples
+
+Доска 1, Тур 1: (1+1)=2 (чётное) → WHITE ✓
+Доска 1, Тур 2: (2+1)=3 (нечётное) → BLACK ✓
+Доска 1, Тур 3: (3+1)=4 (чётное) → WHITE ✓
+Доска 1, Тур 4: (4+1)=5 (нечётное) → BLACK ✓
+Доска 1, Тур 5: (5+1)=6 (чётное) → WHITE ✓
+Доска 1, Тур 6: (6+1)=7 (нечётное) → BLACK ✓
+
+Доска 2, Тур 1: (1+2)=3 (нечётное) → BLACK ✓
+Доска 2, Тур 2: (2+2)=4 (чётное) → WHITE ✓
+Доска 2, Тур 3: (3+2)=5 (нечётное) → BLACK ✓
+Доска 2, Тур 4: (4+2)=6 (чётное) → WHITE ✓
+Доска 2, Тур 5: (5+2)=7 (нечётное) → BLACK ✓
+Доска 2, Тур 6: (6+2)=8 (чётное) → WHITE ✓
+
+## Additional Rules
+
+• Black players receive BH (Black Handicap / compensation) if enabled
+• BH must be configurable in settings
+• BH is reflected in standings and reports
+
+## Guarantees
+
+✅ Every round: exactly half White, half Black per team
+✅ Every player: perfect alternation W-B-W-B or B-W-B-W
+✅ Maximum color imbalance per player: 1 game (if odd number of rounds)
+✅ No player ever gets 3+ consecutive games with same color
+✅ Deterministic: same inputs always produce same color assignments
+
+================================================================================
+                           SCORING SYSTEM
+================================================================================
+
+## Game Results
+
+• Victory:    1 point
+• Draw:       0.5 points
+• Loss:       0 points
+
+## Technical Results
+
+• +/− (black forfeit):   1 point to white, 0 to black
+• −/+ (white forfeit):   0 points to white, 1 to black
+• 0-0 (double forfeit):  0 points to both
+
+## Black Handicap (БХ)
+
+If Black Handicap is enabled (e.g., BH = 0.5):
+• Player playing black receives BH points added to personal score
+• Applied ONLY in individual standings
+• Does NOT affect board points (ОД) or match points (МО)
+• Used to compensate for first-move advantage
+
+Example:
+Player A (white) - Player B (black): 1-0
+Without BH: A = 1.0, B = 0.0
+With BH=0.5: A = 1.0, B = 0.5 (only in individual standings)
+
+================================================================================
+                           TEAM STANDINGS
+================================================================================
+
+## Board Points (ОД)
+
+Sum of all points scored by team in all games (without BH consideration).
+
+## Match Points (МО)
+
+For each match, team receives:
+• 2 MP for victory (team's ОД > opponent's ОД)
+• 1 MP for draw (team's ОД = opponent's ОД)
+• 0 MP for loss (team's ОД < opponent's ОД)
+• 2 MP for BYE (technical day off)
+
+## Team Ranking Criteria (in order)
+
+1. Match Points (МО)
+   Team with higher МО ranks higher.
+
+2. Board Points (ОД)
+   With equal МО, team with higher ОД ranks higher.
+
+3. Direct Encounter (Личная встреча)
+   Result of match between teams with equal МО and ОД.
+
+4. Sonneborn-Berger Coefficient (КЗБ)
+   КЗБ = Σ (opponent's_МО × match_result)
+   where match_result: 2 (win), 1 (draw), 0 (loss)
+   
+   Example calculation:
+   Team A played:
+   - Round 1: win over Б (Б has total 4 МО) → 4 × 2 = 8
+   - Round 2: draw with В (В has total 6 МО) → 6 × 1 = 6
+   - Round 3: loss to Г (Г has total 8 МО) → 8 × 0 = 0
+   КЗБ(A) = 8 + 6 + 0 = 14
+
+5. Buchholz Coefficient (КБ)
+   КБ = Σ МО_of_all_opponents
+   
+   Example:
+   Team A played against teams Б, В, Г with final МО:
+   Б: 4 МО, В: 6 МО, Г: 8 МО
+   КБ(A) = 4 + 6 + 8 = 18
+
+================================================================================
+                        INDIVIDUAL STANDINGS
+================================================================================
+
+Individual player ranking criteria (in order):
+
+1. Total Points (with BH if enabled)
+   Player with higher total ranks higher.
+
+2. Points without BH
+   Pure sum of game points (without black compensation).
+
+3. Number of Wins
+   Player with more wins ranks higher.
+
+4. Desk Number
+   With all equal metrics, player with lower desk number ranks higher
+   (traditionally, first desks are considered strongest).
+
+================================================================================
+                         DESK STANDINGS
+================================================================================
+
+Additional standings comparing players on the same desks.
+
+Same criteria as individual standings, but comparing only players 
+with identical desk numbers.
+
+Example: Desk №1
+All first-desk players ranked by points, performance, etc.
+
+================================================================================
+                         ROUND LOCKING
+================================================================================
+
+After completing result entry, round is locked by arbiter.
+
+Locked round:
+• Cannot modify results
+• Results are counted in standings
+• Unlocking requires confirmation
+
+This prevents accidental changes and ensures data integrity.
+
+================================================================================
+                    MULTI-WINDOW ELECTRON APPLICATION
+================================================================================
+
+## 🪟 Main Window — Tournament Control
+
+• Create tournament
+• Add teams
+• Add players with desk numbers
+• Generate rounds
+• Enter results
+• Navigate rounds easily
+• Manual round control (next / previous / lock round)
+
+## 🪟 Window #1 — LIVE STANDINGS
+
+• Auto-updating, read-only
+• Displays:
+  - Team standings table
+  - Individual player standings table
+  - Color indicators (W/B)
+  - BH indicators
+  - Sorted live as results are entered
+
+This window is meant for:
+• Projector
+• Big screen
+• Audience
+
+## 🪟 Window #2 — CURRENT ROUND VIEW
+
+• Auto-updating, read-only
+• Displays:
+  - Current round number
+  - Team vs Team matches
+  - Desk-by-desk pairings
+  - Player names
+  - Colors (White / Black)
+  - Results as they are entered
+  - Desk order strictly preserved
+
+This window is meant for:
+• Players
+• Arbiter table
+• Hall display
+
+================================================================================
+                    PDF REPORT SPECIFICATIONS
+================================================================================
+
+## General PDF Requirements
+
+Technical Specifications:
+• Page Size: A4 (210mm × 297mm)
+• Margins: Top 25mm, Bottom 25mm, Left 20mm, Right 20mm
+• Font: PT Serif (Cyrillic support) or DejaVu Serif
+• DPI: 300 minimum (print quality)
+• Color Space: CMYK for print, RGB for screen
+
+Document Metadata:
+{
+  title: 'Отчёт о шахматном турнире',
+  subject: tournament.name,
+  author: tournament.arbiter,
+  keywords: 'шахматы, турнир, круговая система, командный зачёт',
+  creator: 'Менеджер Шахматных Турниров v3.0'
+}
+
+## PDF Structure
+
+### 1. Title Page (Титульная страница)
+
+┌────────────────────────────────────────────────┐
+│            [University Logo - Red]             │
+│                                                │
+│        ════════════════════════════════        │
+│                                                │
+│              ОТЧЁТ О ТУРНИРЕ                   │
+│                                                │
+│        ════════════════════════════════        │
+│                                                │
+│     [Tournament Name - Large, Bold, Red]       │
+│                                                │
+│          Командный круговой турнир             │
+│                                                │
+│     Место проведения: [Venue]                  │
+│     Дата проведения: [Start] - [End]           │
+│     Главный судья: [Arbiter Name]              │
+│     Организация: [Organization]                │
+│                                                │
+│     Количество команд: [N]                     │
+│     Количество туров: [N-1]                    │
+│     Система розыгрыша: Круговая (Бергер)       │
+│                                                │
+│          Дата составления отчёта:              │
+│            [Current Date & Time]               │
+└────────────────────────────────────────────────┘
+
+### 2. Rules & Methodology Section (Правила и методология)
+
+Complete tournament rules in Russian including:
+• System of play explanation
+• Pairing methodology (Berger Tables)
+• Desk number rules
+• Color assignment formula
+• Scoring system
+• Team standings calculation
+• Individual standings calculation
+• Tiebreaker explanations
+• Round locking rules
+• Fairness guarantees
+
+### 3. Participating Teams Section (Участвующие команды)
+
+Complete team rosters showing:
+• Team name and code
+• Desk numbers
+• Player names
+
+### 4. Round-by-Round Results (Результаты по турам)
+
+For each round:
+• Round number, date, time, status
+• Each match with:
+  - Team names
+  - Match score
+  - Desk-by-desk games
+  - Player names
+  - Colors (● white, ○ black)
+  - Individual results
+  - Color distribution verification
+  - Board points calculation
+  - Match points calculation
+• Round summary statistics
+
+### 5. Team Standings (Командный зачёт)
+
+Complete standings table:
+• Rank
+• Team name
+• Games played
+• Wins (+)
+• Draws (=)
+• Losses (-)
+• Match Points (МО)
+• Board Points (ОД)
+• Sonneborn-Berger (КЗБ)
+• Buchholz (КБ)
+
+Detailed tiebreaker calculations for top teams.
+
+### 6. Individual Standings (Личный зачёт)
+
+Complete player rankings:
+• Rank
+• Player name
+• Team
+• Desk number
+• Total points (with BH)
+• Wins/Draws/Losses
+• Points without BH
+• BH earned
+
+Detailed statistics by color for top players.
+
+### 7. Desk Standings (Зачёт по доскам)
+
+Rankings for each desk number separately:
+• Players on that desk ranked
+• Points, performance, etc.
+• Comparative statistics across desks
+
+### 8. Statistical Summary (Статистический анализ)
+
+Tournament-wide statistics:
+• Duration
+• Team/player counts
+• Total games
+• Result distribution
+• Top performers
+• Desk analysis
+• Fairness verification
+• Mathematical validation
+
+### 9. Signature Page (Страница подписей)
+
+Final page with:
+• Tournament summary
+• Report contents list
+• Arbiter signature line
+• Date of report
+• System identification
+• Organization logo
+
+================================================================================
+                      ROUND SHEET (БЛАНК ТУРА)
+================================================================================
+
+Physical paper sheets for recording results during live play.
+
+Requirements:
+• Print-ready A4 format
+• Large, clear fonts for readability
+• Sufficient space for handwritten results
+• Professional appearance for official use
+
+Layout includes:
+• Tournament name and round number
+• Date and time fields
+• For each match:
+  - Team names and codes
+  - Desk-by-desk pairings
+  - Player names
+  - Color indicators (● ○)
+  - Large result entry boxes
+  - Match score field
+  - Arbiter signature line
+• Result notation legend
+• Round summary section
+• Notes area
+• Chief arbiter signature
+
+Print Settings:
+• Page: A4 (210 × 297 mm)
+• Margins: 15mm all sides
+• Tournament name: 20pt bold
+• Round number: 18pt bold, red
+• Team names: 16pt bold, uppercase
+• Player names: 14pt regular
+• Result boxes: 20mm × 10mm
+
+================================================================================
+                       DATA & ARCHITECTURE RULES
+================================================================================
+
+## State Management
+
+• Single source of truth
+• No duplicated state
+• Clear separation:
+  - Tournament data
+  - UI state
+  - Settings
+
+## Persistence
+
+• Local storage or local DB
+• Auto-save
+• Reload-safe
+• No backend server required
+
+## Export Format
+
+JSON Structure for Backup:
+{
+  "export_version": "3.0",
+  "export_date": "2026-01-09T12:00:00Z",
+  "tournament": {
+    "id": "uuid",
+    "name": "Название турнира",
+    "venue": "Место проведения",
+    "arbiter": "Главный судья",
+    "organization": "Организация",
+    "dates": {
+      "start": "2026-01-01",
+      "end": "2026-01-07"
+    },
+    "settings": {
+      "blackHandicap": 0.5,
+      "primaryColor": "#C41E3A"
+    },
+    "teams": [...],
+    "rounds": [...],
+    "calculated": {
+      "teamStandings": [...],
+      "individualStandings": [...],
+      "deskStandings": {...},
+      "statistics": {...}
+    }
+  }
+}
+
+================================================================================
+                        FORBIDDEN PATTERNS (AUTO FAIL)
+================================================================================
+
+If ANY of these exist, the solution is INVALID:
+
+🚫 Desk numbers > max desk
+🚫 Using array index as desk
+🚫 Random color assignment
+🚫 Flattening rounds then regrouping
+🚫 Pairing IDs influencing logic
+🚫 Hidden magic counters
+🚫 "TODO later" logic
+🚫 Electron IPC spaghetti
+
+================================================================================
+                      PROJECT STRUCTURE (CLEAN & REAL)
+================================================================================
+
+chessapp/
+├── electron/
+│   ├── main.ts
+│   └── preload.ts
+│
+├── src/
+│   ├── App.tsx
+│   ├── main.tsx
+│   ├── components/
+│   ├── windows/
+│   │   ├── StandingsWindow.tsx
+│   │   └── CurrentRoundWindow.tsx
+│   ├── lib/
+│   │   ├── roundRobin.ts      ← CORE LOGIC
+│   │   ├── standings.ts
+│   │   ├── pdf.ts
+│   │   └── storage.ts
+│   ├── stores/
+│   └── types.ts
+
+No dead folders.
+No fake abstraction.
+
+================================================================================
+                       PDF GENERATION SETUP
+================================================================================
+
+Required Dependencies:
+{
+  "dependencies": {
+    "jspdf": "^2.5.1",
+    "jspdf-autotable": "^3.8.0",
+    "canvas": "^2.11.2"
+  }
+}
+
+Custom Font Loading (Cyrillic):
+
+import { jsPDF } from 'jspdf';
+import 'jspdf-autotable';
+
+function initializePDF() {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4'
+  });
+  
+  // Add Cyrillic fonts
+  doc.addFileToVFS('PTSans-Regular.ttf', PTSansRegular);
+  doc.addFont('PTSans-Regular.ttf', 'PTSans', 'normal');
+  
+  doc.addFileToVFS('PTSans-Bold.ttf', PTSansBold);
+  doc.addFont('PTSans-Bold.ttf', 'PTSans', 'bold');
+  
+  doc.setFont('PTSans');
+  
+  return doc;
+}
+
+================================================================================
+                     FINAL ACCEPTANCE CRITERIA
+================================================================================
+
+The app is DONE only if:
+
+✅ Team Round Robin is mathematically correct
+✅ Desk numbers NEVER exceed registered desks
+✅ Colors alternate perfectly
+✅ BYEs work correctly
+✅ Two extra windows sync live
+✅ PDFs look professional
+✅ App survives reload without data loss
+✅ Arbiter can run a real tournament with it
+
+================================================================================
+                        FINAL ATTITUDE CHECK
+================================================================================
+
+This is not a startup pitch.
+This is not a tutorial.
+This is not a toy.
+
+If something is unclear — make it explicit.
+If something is complex — simplify it.
+If something is clever — delete it.
+
+Correct > Clean > Fast
+
+================================================================================
+                              END OF SPECIFICATION
+================================================================================
