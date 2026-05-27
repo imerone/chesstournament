@@ -30,8 +30,8 @@ const HEADER_RESERVE = 90
 const CONTENT_WIDTH = PAGE.W - MARGIN.LEFT - MARGIN.RIGHT
 
 const COLORS = {
-    RED: '#c1121f',
-    LIGHT_RED: '#fcf2f3',
+    VIOLET: '#2563eb',
+    LIGHT_VIOLET: '#eff6ff',
     BLACK: '#000000',
     WHITE: '#ffffff',
     GREY: '#d3d3d3'
@@ -159,7 +159,7 @@ export class FullReportGenerator {
         teams: Team[],
         players: Player[],
         rounds: Round[],
-        logoUrl: string = '/logo.png' // Default to logo.png
+        logoUrl: string = '/newlogo.png' // Default to newlogo.png
     ): Promise<jsPDF> {
         this.teamsById = new Map(teams.map(t => [t.id, t]))
         this.playersById = new Map(players.map(p => [p.id, p]))
@@ -242,7 +242,7 @@ export class FullReportGenerator {
         }
 
         if (showLine) {
-            this.doc.setDrawColor(COLORS.RED)
+            this.doc.setDrawColor(COLORS.VIOLET)
             this.doc.setLineWidth(1.6)
             this.doc.line(MARGIN.LEFT, PDF_LINE_Y, PAGE.W - MARGIN.RIGHT, PDF_LINE_Y)
         }
@@ -288,7 +288,7 @@ export class FullReportGenerator {
         this.y += 160
 
         // Title
-        this.setFont('Bold', 24, COLORS.RED)
+        this.setFont('Bold', 24, COLORS.VIOLET)
         const title = (data.tournament.name || "YOUNG GENIUS CHESS CUP").toUpperCase()
         this.doc.text(title, PAGE.W / 2, this.y, { align: 'center' })
 
@@ -310,8 +310,23 @@ export class FullReportGenerator {
 
         this.y += 40
 
+        // Tournament Format (if Swiss, show additional info)
+        const format = data.tournament.format || 'round_robin'
+        const formatDisplay = format === 'swiss' ? 'Swiss System' : 'Round Robin'
+        this.setFont('Bold', 11, COLORS.BLACK)
+        this.doc.text(`Формат: ${formatDisplay}`, MARGIN.LEFT, this.y)
+
+        if (format === 'swiss' && data.tournament.swiss) {
+            this.y += 16
+            this.setFont('Regular', 10, COLORS.BLACK)
+            const swissInfo = `Раундов: ${data.tournament.swiss.rounds} | Победа: ${data.tournament.swiss.points.win} | Ничья: ${data.tournament.swiss.points.draw}`
+            this.doc.text(swissInfo, MARGIN.LEFT, this.y)
+        }
+
+        this.y += 20
+
         // Arbiter
-        this.setFont('Bold', 11, COLORS.RED)
+        this.setFont('Bold', 11, COLORS.VIOLET)
         const arbiter = `Главный судья: ${data.tournament.arbiter}`
         this.doc.text(arbiter, PAGE.W - MARGIN.RIGHT, this.y, { align: 'right' })
     }
@@ -320,7 +335,7 @@ export class FullReportGenerator {
         this.addNewPage('Default')
         this.resetCursor()
 
-        this.setFont('Bold', 14, COLORS.RED)
+        this.setFont('Bold', 14, COLORS.VIOLET)
         this.doc.text("Методика и проверяемость расчётов", MARGIN.LEFT, this.y)
         this.y += 20
 
@@ -358,7 +373,7 @@ export class FullReportGenerator {
 
     private addTeamStandingsPage(data: TransformedData) {
         this.addNewPage('NoLogo')
-        this.setFont('Bold', 14, COLORS.RED)
+        this.setFont('Bold', 14, COLORS.VIOLET)
         this.doc.text("Командный зачёт", MARGIN.LEFT, this.y)
         this.y += 16
 
@@ -381,7 +396,7 @@ export class FullReportGenerator {
 
     private addPlayerStandingsPage(data: TransformedData) {
         this.addNewPage('Default')
-        this.setFont('Bold', 14, COLORS.RED)
+        this.setFont('Bold', 14, COLORS.VIOLET)
         this.doc.text("Личный зачёт", MARGIN.LEFT, this.y)
         this.y += 16
 
@@ -406,7 +421,7 @@ export class FullReportGenerator {
 
     private addBoardPrizesPage(data: TransformedData) {
         this.addNewPage('NoLogo')
-        this.setFont('Bold', 14, COLORS.RED)
+        this.setFont('Bold', 14, COLORS.VIOLET)
         this.doc.text("Призы по доскам", MARGIN.LEFT, this.y)
         this.y += 16
 
@@ -448,7 +463,7 @@ export class FullReportGenerator {
         )
 
         this.y += 8
-        this.setFont('Bold', 10, COLORS.RED)
+        this.setFont('Bold', 10, COLORS.VIOLET)
         this.doc.text("Детализация по призёрам", MARGIN.LEFT, this.y)
         this.y += 10
 
@@ -467,7 +482,7 @@ export class FullReportGenerator {
 
             this.addNewPage('NoHeaderFull')
 
-            this.setFont('Bold', 14, COLORS.RED)
+            this.setFont('Bold', 14, COLORS.VIOLET)
             this.doc.text(`Тур ${round.roundNumber}`, MARGIN.LEFT, this.y)
             this.y += 14 + 4
 
@@ -573,7 +588,7 @@ export class FullReportGenerator {
                 cellPadding: 4,
             },
             headStyles: {
-                fillColor: COLORS.RED,
+                fillColor: COLORS.VIOLET,
                 textColor: COLORS.WHITE,
                 fontStyle: 'bold',
                 halign: 'center'
@@ -594,7 +609,7 @@ export class FullReportGenerator {
                         // data.cell.styles.fontStyle = 'bold' (not supported easily in didParseCell unless pre-hook)
                         // But I can set fontStyle here usually
                     } else if (data.row.index % 2 !== 0) {
-                        data.cell.styles.fillColor = COLORS.LIGHT_RED
+                        data.cell.styles.fillColor = COLORS.LIGHT_VIOLET
                     }
                 }
             },
@@ -750,10 +765,10 @@ export class FullReportGenerator {
             })
 
             if (rankingMode === 'points') {
-                // Ranking Mode: Match Points (Win=2, Draw=1, Loss=0)
-                if (p.team_a_points > p.team_b_points) { sA.points += 2.0 }
-                else if (p.team_b_points > p.team_a_points) { sB.points += 2.0 }
-                else if (p.team_a_points > 0 || p.team_b_points > 0) { sA.points += 1.0; sB.points += 1.0 }
+                // Ranking Mode: Match Points (Win=1, Draw=0.5, Loss=0)
+                if (p.team_a_points > p.team_b_points) { sA.points += 1.0 }
+                else if (p.team_b_points > p.team_a_points) { sB.points += 1.0 }
+                else if (p.team_a_points > 0 || p.team_b_points > 0) { sA.points += 0.5; sB.points += 0.5 }
             } else {
                 // Ranking Mode: Game Points (Sums of board points)
                 sA.points += p.team_a_points

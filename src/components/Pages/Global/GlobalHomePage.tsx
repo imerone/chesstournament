@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { Trophy, Users, UserCircle, Plus, TrendingUp, Calendar } from 'lucide-react'
+import { Trophy, Users, UserCircle, Plus, TrendingUp, Calendar, Eye } from 'lucide-react'
 import { getCurrentTranslations } from '../../../i18n'
 import { useWorkspaceStore } from '../../../stores/workspaceStore'
 
@@ -15,14 +15,14 @@ export default function GlobalHomePage() {
             <div className="empty-state animate-fade-in">
                 <Trophy size={80} className="empty-state-icon" />
                 <h3 style={{ fontSize: '24px', fontWeight: '700', color: 'var(--text-primary)', marginBottom: '12px' }}>
-                    Active Tournament Session
+                    {t.common.activeTournamentSession}
                 </h3>
                 <p style={{ color: 'var(--text-secondary)', marginBottom: '24px' }}>
-                    You're currently managing: {activeTournament.name}
+                    {t.common.currentlyManaging}: {activeTournament.name}
                 </p>
                 <Link to="/tournament/dashboard" className="btn btn-primary btn-lg">
                     <TrendingUp size={20} />
-                    Go to Dashboard
+                    {t.common.goToDashboard}
                 </Link>
             </div>
         )
@@ -78,24 +78,23 @@ export default function GlobalHomePage() {
                     </h1>
 
                     <p style={{
-                        fontSize: '18px',
+                        fontSize: '20px',
                         color: 'var(--text-secondary)',
-                        marginBottom: '40px',
-                        maxWidth: '600px',
-                        margin: '0 auto 40px'
+                        marginBottom: '32px',
+                        lineHeight: '1.6'
                     }}>
-                        Professional Team Round-Robin Tournament Manager
+                        {t.common.professionalManager}
                     </p>
 
                     <div className="flex justify-center gap-md">
                         <Link to="/tournaments" className="btn btn-primary btn-lg">
                             <Plus size={20} />
-                            {workspaces.length === 0 ? t.tournament.create : 'View Tournaments'}
+                            {workspaces.length === 0 ? t.tournament.create : t.common.viewTournaments}
                         </Link>
                         {workspaces.length === 0 && (
                             <Link to="/teams" className="btn btn-secondary btn-lg">
                                 <Users size={20} />
-                                Setup Teams First
+                                {t.common.setupTeamsFirst}
                             </Link>
                         )}
                     </div>
@@ -111,12 +110,9 @@ export default function GlobalHomePage() {
                     </div>
                     <div className="stat-card-value">{workspaces.length}</div>
                     <div className="stat-card-label">{t.nav.tournaments}</div>
-                    <Link
-                        to="/tournaments"
-                        className="btn btn-sm btn-ghost mt-md"
-                        style={{ marginTop: '20px' }}
-                    >
-                        Manage
+                    <Link to="/tournaments" className="btn btn-secondary btn-sm">
+                        <Eye size={16} />
+                        {t.common.manage}
                     </Link>
                 </div>
 
@@ -133,12 +129,9 @@ export default function GlobalHomePage() {
                     </div>
                     <div className="stat-card-value">{globalTeams.length}</div>
                     <div className="stat-card-label">{t.nav.teams}</div>
-                    <Link
-                        to="/teams"
-                        className="btn btn-sm btn-ghost mt-md"
-                        style={{ marginTop: '20px' }}
-                    >
-                        View Teams
+                    <Link to="/teams" className="btn btn-secondary btn-sm">
+                        <Eye size={16} />
+                        {t.common.viewTeams}
                     </Link>
                 </div>
 
@@ -155,12 +148,9 @@ export default function GlobalHomePage() {
                     </div>
                     <div className="stat-card-value">{globalPlayers.length}</div>
                     <div className="stat-card-label">{t.nav.players}</div>
-                    <Link
-                        to="/players"
-                        className="btn btn-sm btn-ghost mt-md"
-                        style={{ marginTop: '20px' }}
-                    >
-                        View Roster
+                    <Link to="/players" className="btn btn-secondary btn-sm">
+                        <Eye size={16} />
+                        {t.common.viewRoster}
                     </Link>
                 </div>
             </div>
@@ -181,7 +171,7 @@ export default function GlobalHomePage() {
                         }}>
                             <Calendar size={20} />
                         </div>
-                        <h4 className="font-bold text-lg text-primary">Quick Start Guide</h4>
+                        <h4 className="font-bold text-lg text-primary">{t.common.quickStartGuide}</h4>
                     </div>
                     <ul style={{
                         paddingLeft: '20px',
@@ -199,29 +189,79 @@ export default function GlobalHomePage() {
                 <div className="card">
                     <h4 className="font-bold text-lg text-primary mb-md">Recent Activity</h4>
                     {workspaces.length === 0 ? (
-                        <p className="text-secondary text-sm" style={{ fontStyle: 'italic' }}>
-                            No recent tournaments. Create your first tournament to get started!
-                        </p>
+                        <div style={{
+                            padding: '32px 16px',
+                            textAlign: 'center',
+                        }}>
+                            <Trophy size={40} style={{ color: 'var(--text-tertiary)', marginBottom: '12px' }} />
+                            <p className="text-secondary text-sm" style={{ marginBottom: '16px' }}>
+                                No tournaments yet. Create your first one!
+                            </p>
+                            <Link to="/tournaments" className="btn btn-primary btn-sm">
+                                <Plus size={16} />
+                                {t.tournament.create}
+                            </Link>
+                        </div>
                     ) : (
                         <div className="space-y-sm">
-                            {workspaces.slice(0, 3).map((ws) => (
-                                <div
-                                    key={ws.tournament.id}
-                                    className="flex items-center justify-between p-sm rounded-md"
-                                    style={{ backgroundColor: 'var(--bg-elevated)' }}
-                                >
-                                    <div>
-                                        <div className="font-semibold text-sm text-primary">{ws.tournament.name}</div>
-                                        <div className="text-xs text-tertiary">{ws.tournament.date}</div>
-                                    </div>
-                                    <Link
-                                        to="/tournaments"
-                                        className="btn btn-sm btn-ghost"
+                            {workspaces.slice(0, 3).map((ws) => {
+                                const format = ws.tournament.format || 'round_robin'
+                                const formatColors: Record<string, string> = {
+                                    round_robin: '#3B82F6', swiss: '#10B981', knockout: '#DC2626', custom: '#2563EB',
+                                }
+                                const formatLabels: Record<string, string> = {
+                                    round_robin: 'RR', swiss: 'Swiss', knockout: 'KO', custom: 'Custom',
+                                }
+                                const status = ws.tournament.status || 'draft'
+                                const statusColors: Record<string, string> = {
+                                    draft: '#9CA3AF', ready: '#F59E0B', running: '#10B981', completed: '#2563EB',
+                                }
+                                return (
+                                    <div
+                                        key={ws.tournament.id}
+                                        className="flex items-center justify-between p-sm rounded-md"
+                                        style={{ backgroundColor: 'var(--bg-elevated)' }}
                                     >
-                                        View
-                                    </Link>
-                                </div>
-                            ))}
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                            <span style={{
+                                                width: '10px', height: '10px', borderRadius: '50%',
+                                                backgroundColor: formatColors[format], flexShrink: 0,
+                                            }} />
+                                            <div>
+                                                <div className="font-semibold text-sm text-primary" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                    {ws.tournament.name}
+                                                    <span style={{
+                                                        fontSize: '10px', fontWeight: 600,
+                                                        color: formatColors[format], opacity: 0.8,
+                                                    }}>
+                                                        {formatLabels[format]}
+                                                    </span>
+                                                </div>
+                                                <div className="text-xs text-tertiary" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                    {ws.tournament.date}
+                                                    <span style={{
+                                                        display: 'inline-flex', alignItems: 'center', gap: '3px',
+                                                        color: statusColors[status], fontWeight: 500, textTransform: 'capitalize',
+                                                    }}>
+                                                        <span style={{
+                                                            width: '6px', height: '6px', borderRadius: '50%',
+                                                            backgroundColor: statusColors[status],
+                                                        }} />
+                                                        {status}
+                                                    </span>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <Link
+                                            to="/tournaments"
+                                            className="btn btn-sm btn-ghost"
+                                        >
+                                            <Eye size={14} />
+                                            View
+                                        </Link>
+                                    </div>
+                                )
+                            })}
                         </div>
                     )}
                 </div>

@@ -3,8 +3,6 @@ node_modules/
 
 # Vite / builds
 dist/
-dist-electron/
-release/
 
 # logs
 npm-debug.log*
@@ -26,3 +24,8 @@ Thumbs.db
 
 # TypeScript
 *.tsbuildinfo
+
+# Vercel
+.vercel/
+
+.vercel

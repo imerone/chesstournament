@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { FileText, Loader, CheckCircle2, AlertCircle, ChevronDown, ChevronUp, Trophy } from 'lucide-react'
+import { FileText, Loader, CheckCircle2, AlertCircle, ChevronDown, ChevronUp, Trophy, FileSpreadsheet } from 'lucide-react'
 import { getCurrentTranslations } from '../../../i18n'
 import { useWorkspaceStore } from '../../../stores/workspaceStore'
-import { generateTournamentProtocols, savePDF } from '../../../lib/pdf'
+import { generateTournamentProtocols, generateRoundSheet, savePDF } from '../../../lib/pdf'
 import { FullReportGenerator } from '../../../lib/fullReport'
 import { BoardResultsReportGenerator } from '../../../lib/boardReport'
 
@@ -17,6 +17,7 @@ export default function TournamentReports() {
 
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [generating, setGenerating] = useState(false)
+  const [selectedRoundForSheet, setSelectedRoundForSheet] = useState<number>(0)
   const [completionStatus, setCompletionStatus] = useState<{
     isComplete: boolean;
     rounds: {
@@ -148,6 +149,40 @@ export default function TournamentReports() {
       setTimeout(() => setMessage(null), 3000)
     }
   }
+
+  // Swiss-specific: Generate round sheet for selected round only
+  const handleGenerateRoundSheet = async () => {
+    if (!activeTournament || activeTournament.rounds.length === 0) return
+
+    setGenerating(true)
+    try {
+      const teams = getWorkspaceTeams(activeTournament.id)
+      const players = getWorkspacePlayers(activeTournament.id)
+      const round = activeTournament.rounds[selectedRoundForSheet]
+      if (!round) {
+        setMessage({ type: 'error', text: 'Round not found' })
+        return
+      }
+      const doc = await generateRoundSheet(activeTournament, teams, players, round)
+      const filename = `round-sheet-${round.roundNumber}-${new Date().toISOString().split('T')[0]}.pdf`
+      const success = await savePDF(doc, filename)
+
+      if (success) {
+        setMessage({ type: 'success', text: t.reports.protocolsCreated })
+      } else {
+        setMessage({ type: 'error', text: t.reports.saveError })
+      }
+    } catch (error) {
+      console.error('Error generating round sheet:', error)
+      setMessage({ type: 'error', text: t.reports.genError })
+    } finally {
+      setGenerating(false)
+      setTimeout(() => setMessage(null), 3000)
+    }
+  }
+
+  // Helper to check if tournament is Swiss format
+  const isSwiss = activeTournament?.format === 'swiss'
 
   if (!activeTournament) {
     return (
@@ -298,16 +333,47 @@ export default function TournamentReports() {
               </div>
             </button>
 
-            <button
-              className="btn btn-secondary flex-1 py-md"
-              onClick={handleGenerateProtocols}
-              disabled={generating || activeTournament.rounds.length === 0}
-            >
-              <div className="flex flex-col items-center gap-xs">
-                {generating ? <Loader size={24} className="animate-spin" /> : <FileText size={24} />}
-                <span className="font-bold">{t.reports.protocols}</span>
+            {/* Swiss: Round Sheet with round selector | Round Robin: Protocols */}
+            {isSwiss ? (
+              <div className="flex-1">
+                <div className="flex gap-xs mb-xs">
+                  <select
+                    className="form-input"
+                    value={selectedRoundForSheet}
+                    onChange={(e) => setSelectedRoundForSheet(parseInt(e.target.value))}
+                    style={{ flex: 1, fontSize: '12px', padding: '6px 8px' }}
+                    disabled={activeTournament.rounds.length === 0}
+                  >
+                    {activeTournament.rounds.map((round, idx) => (
+                      <option key={round.id} value={idx}>
+                        {t.round.round} {round.roundNumber}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  className="btn btn-secondary py-md w-full"
+                  onClick={handleGenerateRoundSheet}
+                  disabled={generating || activeTournament.rounds.length === 0}
+                >
+                  <div className="flex flex-col items-center gap-xs">
+                    {generating ? <Loader size={24} className="animate-spin" /> : <FileSpreadsheet size={24} />}
+                    <span className="font-bold">{t.tournament.swissRoundSheet}</span>
+                  </div>
+                </button>
               </div>
-            </button>
+            ) : (
+              <button
+                className="btn btn-secondary flex-1 py-md"
+                onClick={handleGenerateProtocols}
+                disabled={generating || activeTournament.rounds.length === 0}
+              >
+                <div className="flex flex-col items-center gap-xs">
+                  {generating ? <Loader size={24} className="animate-spin" /> : <FileText size={24} />}
+                  <span className="font-bold">{t.reports.protocols}</span>
+                </div>
+              </button>
+            )}
 
             <button
               className="btn btn-primary flex-1 py-md"

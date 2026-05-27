@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Trophy, Users, User } from 'lucide-react'
 import { getCurrentTranslations } from '../../../i18n'
 import { useWorkspaceStore } from '../../../stores/workspaceStore'
-import { calculateTeamStandings, calculateIndividualStandings, calculateDeskStandings } from '../../../lib/standings'
+import { calculateTeamStandings, calculateIndividualStandings, calculateDeskStandings, calculateSwissTeamStandings, calculateKnockoutStandings } from '../../../lib/standings'
 
 type TabType = 'teams' | 'players' | 'desks'
 
@@ -28,7 +28,16 @@ export default function TournamentStandings() {
     const players = getWorkspacePlayers(activeTournament.id)
     const rounds = activeTournament.rounds
 
-    const teamStandings = calculateTeamStandings(teams, players, rounds, activeTournament.rankingMode, 'all')
+    // Use format-specific standings calculation
+    const teamStandings = (() => {
+        if (activeTournament.format === 'swiss') {
+            return calculateSwissTeamStandings(activeTournament, teams, players, 'all')
+        } else if (activeTournament.format === 'knockout') {
+            return calculateKnockoutStandings(activeTournament, teams, players, 'all')
+        } else {
+            return calculateTeamStandings(teams, players, rounds, activeTournament.rankingMode, 'all')
+        }
+    })()
     const playerStandings = calculateIndividualStandings(
         teams,
         players,
@@ -50,18 +59,14 @@ export default function TournamentStandings() {
         'all'
     )
 
-    const tabs: { id: TabType; label: string; icon: React.ReactNode }[] = [
-        { id: 'teams', label: 'Teams', icon: <Trophy size={16} /> },
-        { id: 'players', label: 'Players', icon: <User size={16} /> },
-        { id: 'desks', label: 'Desks', icon: <Users size={16} /> },
-    ]
+
 
     return (
         <div className="animate-fade-in">
             {/* Header */}
             <div className="mb-lg">
                 <h2 className="text-xl font-bold text-primary">{t.nav.standings}</h2>
-                <p className="text-sm text-tertiary">Tournament rankings</p>
+                <p className="text-sm text-tertiary">{t.common.tournamentRankings}</p>
             </div>
 
             {/* Tabs */}
@@ -71,17 +76,30 @@ export default function TournamentStandings() {
                 border: '1px solid var(--border-light)',
                 width: 'fit-content'
             }}>
-                {tabs.map((tab) => (
-                    <button
-                        key={tab.id}
-                        className={`btn btn-sm ${activeTab === tab.id ? 'btn-primary' : 'btn-ghost'}`}
-                        onClick={() => setActiveTab(tab.id)}
-                        style={{ gap: '6px' }}
-                    >
-                        {tab.icon}
-                        {tab.label}
-                    </button>
-                ))}
+                <button
+                    className={`btn ${activeTab === 'teams' ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => setActiveTab('teams')}
+                    style={{ gap: '6px' }}
+                >
+                    <Trophy size={16} />
+                    {t.common.teamsTab}
+                </button>
+                <button
+                    className={`btn ${activeTab === 'players' ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => setActiveTab('players')}
+                    style={{ gap: '6px' }}
+                >
+                    <User size={16} />
+                    {t.common.playersTab}
+                </button>
+                <button
+                    className={`btn ${activeTab === 'desks' ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => setActiveTab('desks')}
+                    style={{ gap: '6px' }}
+                >
+                    <Users size={16} />
+                    {t.common.desksTab}
+                </button>
             </div>
 
             {/* Teams Table */}
@@ -89,51 +107,42 @@ export default function TournamentStandings() {
                 <div className="card" style={{ padding: 0 }}>
                     {teamStandings.length === 0 ? (
                         <div className="p-xl text-center text-tertiary">
-                            No standings data yet. Complete some rounds first.
+                            {t.common.noStandingsData}
                         </div>
                     ) : (
                         <table className="w-full" style={{ fontSize: '14px' }}>
                             <thead>
                                 <tr style={{ background: 'var(--bg-elevated)' }}>
-                                    <th style={{ padding: '12px', textAlign: 'center', width: '50px', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>#</th>
-                                    <th style={{ padding: '12px', textAlign: 'left', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>Team</th>
-                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>Pts</th>
-                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>W</th>
-                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>D</th>
-                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>L</th>
-                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>TB-Desk</th>
-                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>TB-Black</th>
+                                    <th style={{ padding: '12px', textAlign: 'center', width: '50px', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>{t.standings.rank}</th>
+                                    <th style={{ padding: '12px', textAlign: 'left', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>{t.standings.team}</th>
+                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>{t.standings.matchPointsShort}</th>
+                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>{t.standings.won}</th>
+                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>{t.standings.drawn}</th>
+                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>{t.standings.lost}</th>
+                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>{t.standings.boardPointsShort}</th>
+                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>{t.standings.sonnebornBergerShort}</th>
+                                    <th style={{ padding: '12px', textAlign: 'center', fontWeight: '600', fontSize: '11px', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>{t.standings.buchholzShort}</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {teamStandings.map((s, i) => (
-                                    <tr
-                                        key={s.teamId}
-                                        style={{
-                                            borderTop: '1px solid var(--border-light)',
-                                            background: i < 3 ? `rgba(220, 38, 38, ${0.08 - i * 0.02})` : 'transparent'
-                                        }}
-                                    >
-                                        <td style={{ padding: '12px', textAlign: 'center', fontWeight: '700', color: i < 3 ? 'var(--brand-red)' : 'var(--text-tertiary)' }}>
-                                            {s.rank}
-                                        </td>
+                                {teamStandings.map((s, idx) => (
+                                    <tr key={s.teamId} style={{ borderTop: '1px solid var(--border-light)' }}>
+                                        <td style={{ padding: '12px', textAlign: 'center', fontWeight: '700', color: 'var(--text-primary)' }}>{idx + 1}</td>
                                         <td style={{ padding: '12px' }}>
-                                            <div className="flex items-center gap-sm">
-                                                <span className="font-bold text-xs" style={{
-                                                    background: 'var(--brand-red-subtle)',
-                                                    color: 'var(--brand-red)',
-                                                    padding: '2px 6px',
-                                                    borderRadius: '4px'
-                                                }}>
-                                                    {s.teamCode}
-                                                </span>
-                                                <span className="font-medium text-primary">{s.teamName}</span>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                                <div style={{
+                                                    width: '8px',
+                                                    height: '8px',
+                                                    borderRadius: '50%',
+                                                    background: idx === 0 ? 'var(--primary)' : idx === 1 ? 'var(--success)' : idx === 2 ? 'var(--warning)' : 'var(--text-tertiary)'
+                                                }} />
+                                                <span style={{ fontWeight: '600', color: 'var(--text-primary)' }}>{s.teamName}</span>
                                             </div>
                                         </td>
                                         <td style={{ padding: '12px', textAlign: 'center', fontWeight: '700', color: 'var(--text-primary)' }}>{s.points}</td>
-                                        <td style={{ padding: '12px', textAlign: 'center', color: 'var(--success)' }}>{s.totalWins}</td>
-                                        <td style={{ padding: '12px', textAlign: 'center', color: 'var(--text-secondary)' }}>{s.draws}</td>
-                                        <td style={{ padding: '12px', textAlign: 'center', color: 'var(--error)' }}>{s.losses}</td>
+                                        <td style={{ padding: '12px', textAlign: 'center', color: 'var(--success)' }}>{s.matchWins}</td>
+                                        <td style={{ padding: '12px', textAlign: 'center', color: 'var(--text-secondary)' }}>{s.matchDraws}</td>
+                                        <td style={{ padding: '12px', textAlign: 'center', color: 'var(--error)' }}>{s.matchLosses}</td>
                                         <td style={{ padding: '12px', textAlign: 'center', color: 'var(--text-tertiary)' }}>{s.tbDesk.toFixed(2)}</td>
                                         <td style={{ padding: '12px', textAlign: 'center', color: 'var(--text-tertiary)' }}>{s.tbBlack.toFixed(2)}</td>
                                     </tr>

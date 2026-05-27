@@ -1,11 +1,11 @@
 import { Outlet, NavLink } from 'react-router-dom'
-import { 
-  Home, 
-  Trophy, 
-  Users, 
+import {
+  Home,
+  Trophy,
+  Users,
   UserCircle,
-  Calendar, 
-  BarChart3, 
+  Calendar,
+  BarChart3,
   FileText,
   Monitor,
   Tv,
@@ -35,19 +35,11 @@ export default function Layout() {
   ]
 
   const openStandingsWindow = () => {
-    if (typeof window !== 'undefined' && window.electronAPI) {
-      window.electronAPI.openStandingsWindow()
-    } else {
-      window.open('/#/standings-window', '_blank', 'width=1200,height=800')
-    }
+    window.open('/standings-window', '_blank', 'width=1200,height=800')
   }
 
   const openRoundWindow = () => {
-    if (typeof window !== 'undefined' && window.electronAPI) {
-      window.electronAPI.openRoundWindow()
-    } else {
-      window.open('/#/round-window', '_blank', 'width=1000,height=700')
-    }
+    window.open('/round-window', '_blank', 'width=1000,height=700')
   }
 
   return (
@@ -82,16 +74,16 @@ export default function Layout() {
 
           {/* Divider */}
           {!sidebarCollapsed && (
-            <div style={{ 
-              margin: '16px 0', 
-              borderTop: '1px solid rgba(255, 255, 255, 0.2)' 
+            <div style={{
+              margin: '16px 0',
+              borderTop: '1px solid rgba(255, 255, 255, 0.2)'
             }} />
           )}
 
           {/* Window launchers */}
           {tournament && (
             <>
-              <div 
+              <div
                 className="nav-item"
                 onClick={openStandingsWindow}
                 role="button"
@@ -102,7 +94,7 @@ export default function Layout() {
                 {!sidebarCollapsed && <span className="nav-text">{t.nav.standings} (Live)</span>}
               </div>
 
-              <div 
+              <div
                 className="nav-item"
                 onClick={openRoundWindow}
                 role="button"
@@ -134,7 +126,7 @@ export default function Layout() {
           <div className="header-right">
             {tournament && (
               <span className="text-muted text-sm">
-                {tournament.venue} | {tournament.startDate}
+                {tournament.venue} | {tournament.date}
               </span>
             )}
           </div>

@@ -17,7 +17,10 @@ export default function TournamentSelector() {
       <Trophy size={18} />
       <select
         value={selectedTournamentId || ''}
-        onChange={(e) => selectTournament(e.target.value || null)}
+        onChange={(e) => {
+          const value = e.target.value
+          if (value) selectTournament(value)
+        }}
         className="tournament-select"
       >
         <option value="">{t.tournament.noTournaments}</option>

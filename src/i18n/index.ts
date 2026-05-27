@@ -20,7 +20,7 @@ export function setLanguage(lang: Language): void {
   currentLanguage = lang
   // Save to localStorage
   if (typeof window !== 'undefined') {
-    localStorage.setItem('narxoz-chess-language', lang)
+    localStorage.setItem('curius-language', lang)
   }
 }
 
@@ -31,7 +31,7 @@ export function getLanguage(): Language {
 export function initLanguage(): Language {
   // Load from localStorage or default to English
   if (typeof window !== 'undefined') {
-    const saved = localStorage.getItem('narxoz-chess-language') as Language | null
+    const saved = localStorage.getItem('curius-language') as Language | null
     if (saved && (saved === 'en' || saved === 'kz' || saved === 'ru')) {
       currentLanguage = saved
       return saved

@@ -4,12 +4,16 @@
 // 
 // Calculates team, individual, and desk standings according to the specification.
 //
-// TEAM RANKING CRITERIA (in order):
+// TEAM RANKING CRITERIA (in order) for ROUND ROBIN:
 // 1. Match Points (МО) - 1/0.5/0 for win/draw/loss
 // 2. Board Points (ОД) - Sum of all game points  
 // 3. Direct Encounter (Личная встреча)
 // 4. Sonneborn-Berger (КЗБ)
 // 5. Buchholz (КБ)
+//
+// TEAM RANKING CRITERIA for SWISS:
+// 1. Match Points
+// 2. Tiebreakers as configured (Buchholz, Sonneborn-Berger, Wins, etc.)
 //
 // INDIVIDUAL RANKING CRITERIA (in order):
 // 1. Total Points (with BH if enabled)
@@ -19,6 +23,7 @@
 // ============================================================================
 
 import type {
+  Tournament,
   Team,
   Player,
   Round,
@@ -134,6 +139,9 @@ export function calculateTeamStandings(
       totalWins: 0,
       draws: 0,
       losses: 0,
+      matchWins: 0,
+      matchDraws: 0,
+      matchLosses: 0,
       tbDesk: 0,   // Sum of all player TB-Desk values
       tbBlack: 0   // Sum of all player TB-Black values
     })
@@ -201,15 +209,27 @@ export function calculateTeamStandings(
       const awayStats = teamStats.get(match.awayTeamId)
 
       if (homeStats && awayStats && matchPlayed) {
+        // Track match-level wins/draws/losses
+        if (gamesA > gamesB) {
+          homeStats.matchWins++
+          awayStats.matchLosses++
+        } else if (gamesB > gamesA) {
+          awayStats.matchWins++
+          homeStats.matchLosses++
+        } else {
+          homeStats.matchDraws++
+          awayStats.matchDraws++
+        }
+
         if (rankingMode === 'points') {
-          // Ranking Mode: Match Points (Win=2, Draw=1, Loss=0)
+          // Ranking Mode: Match Points (Win=1, Draw=0.5, Loss=0)
           if (gamesA > gamesB) {
-            homeStats.points += 2.0
-          } else if (gamesB > gamesA) {
-            awayStats.points += 2.0
-          } else {
             homeStats.points += 1.0
+          } else if (gamesB > gamesA) {
             awayStats.points += 1.0
+          } else {
+            homeStats.points += 0.5
+            awayStats.points += 0.5
           }
         } else {
           // Ranking Mode: Game Points (Sum of board points)
@@ -492,3 +512,235 @@ export function getTournamentStatistics(
     forfeits,
   }
 }
+
+// ============================================================================
+// SWISS TEAM STANDINGS
+// ============================================================================
+
+/**
+ * Calculate team standings for Swiss format tournaments
+ * Uses Swiss-specific tiebreakers from the tournament configuration
+ */
+export function calculateSwissTeamStandings(
+  tournament: Tournament,
+  teams: Team[],
+  _players: Player[],
+  mode: StandingsMode = 'locked'
+): TeamStanding[] {
+  // Import Swiss modules dynamically to avoid circular deps
+  const { computeSwissScores } = require('./swiss')
+  const { calculateAllTiebreaks, compareTiebreaks } = require('./swissTiebreaks')
+
+  const relevantRounds = pickRounds(tournament.rounds, mode)
+
+  // Create a tournament object with only relevant rounds
+  const tournamentForCalc = {
+    ...tournament,
+    rounds: relevantRounds,
+  }
+
+  // Compute Swiss scores
+  const scores = computeSwissScores(tournamentForCalc, teams)
+
+  // Calculate all tiebreaks
+  const tiebreaks = calculateAllTiebreaks(tournamentForCalc, teams)
+
+  // Get tiebreak order from config
+  const tiebreakOrder = tournament.swiss?.tiebreakOrder ||
+    ['buchholz', 'sonneborn_berger', 'wins']
+
+  // Build standings array
+  const standings: TeamStanding[] = teams.map(team => {
+    const score = scores.get(team.id)
+    const tb = tiebreaks.get(team.id)
+
+    return {
+      teamId: team.id,
+      teamName: team.name,
+      teamCode: team.code,
+      rank: 0,
+      played: score?.opponents.length || 0,
+      points: score?.points || 0,
+      totalWins: score?.wins || 0,
+      draws: score?.draws || 0,
+      losses: score?.losses || 0,
+      matchWins: score?.wins || 0,
+      matchDraws: score?.draws || 0,
+      matchLosses: score?.losses || 0,
+      tbDesk: 0,   // Not used for Swiss
+      tbBlack: 0,  // Not used for Swiss
+      // Swiss-specific tiebreakers
+      buchholz: tb?.buchholz || 0,
+      buchholzCut1: tb?.buchholzCut1 || 0,
+      medianBuchholz: tb?.medianBuchholz || 0,
+      sonnebornBerger: tb?.sonnebornBerger || 0,
+      cumulative: tb?.cumulative || 0,
+    }
+  })
+
+  // Sort using Swiss tiebreaker comparison
+  standings.sort((a, b) =>
+    compareTiebreaks(a.teamId, b.teamId, tiebreaks, tiebreakOrder, tournamentForCalc)
+  )
+
+  // Assign ranks
+  standings.forEach((s, i) => s.rank = i + 1)
+
+  return standings
+}
+
+// ============================================================================
+// KNOCKOUT STANDINGS
+// ============================================================================
+
+/**
+ * Calculate team standings for Knockout format tournaments.
+ * Rankings based on elimination round:
+ * - Winner: rank 1
+ * - Finalist: rank 2
+ * - Semifinalists: rank 3-4
+ * - Quarterfinalists: rank 5-8
+ * etc.
+ */
+export function calculateKnockoutStandings(
+  tournament: Tournament,
+  teams: Team[],
+  players: Player[],
+  mode: StandingsMode = 'locked'
+): TeamStanding[] {
+  const relevantRounds = pickRounds(tournament.rounds, mode)
+
+  // Build player-to-team map for accurate result calculation
+  const playerTeamMap = new Map<string, string>()
+  for (const p of players) {
+    playerTeamMap.set(p.id, p.teamId)
+  }
+
+  // Track when each team was eliminated and their match stats
+  const eliminationRound = new Map<string, number>()
+  const teamMatchStats = new Map<string, { wins: number; losses: number; draws: number; played: number; boardWins: number; boardDraws: number; boardLosses: number; boardPlayed: number }>()
+
+  for (const team of teams) {
+    teamMatchStats.set(team.id, { wins: 0, losses: 0, draws: 0, played: 0, boardWins: 0, boardDraws: 0, boardLosses: 0, boardPlayed: 0 })
+  }
+
+  // Process rounds to find elimination and calculate stats
+  for (const round of relevantRounds) {
+    for (const match of round.matches) {
+      if (!match.awayTeamId || match.awayTeamId === '_pending') continue
+      if (!match.homeTeamId || match.homeTeamId === '_pending') continue
+
+      // Check if match has results
+      const hasResults = match.games.some(g => g.result !== null)
+      if (!hasResults) continue
+
+      // Calculate match result using player-to-team mapping
+      let homePoints = 0
+      let awayPoints = 0
+      for (const game of match.games) {
+        if (!game.result) continue
+
+        const whiteTeamId = playerTeamMap.get(game.whitePlayerId)
+        const isHomeWhite = whiteTeamId === match.homeTeamId
+
+        const homeStats = teamMatchStats.get(match.homeTeamId)
+        const awayStats = teamMatchStats.get(match.awayTeamId)
+
+        if (game.result === '1-0') { // White wins
+          if (isHomeWhite) {
+            homePoints += 1
+            if (homeStats) { homeStats.boardWins++; homeStats.boardPlayed++ }
+            if (awayStats) { awayStats.boardLosses++; awayStats.boardPlayed++ }
+          } else {
+            awayPoints += 1
+            if (awayStats) { awayStats.boardWins++; awayStats.boardPlayed++ }
+            if (homeStats) { homeStats.boardLosses++; homeStats.boardPlayed++ }
+          }
+        } else if (game.result === '0-1') { // Black wins
+          if (isHomeWhite) {
+            awayPoints += 1
+            if (awayStats) { awayStats.boardWins++; awayStats.boardPlayed++ }
+            if (homeStats) { homeStats.boardLosses++; homeStats.boardPlayed++ }
+          } else {
+            homePoints += 1
+            if (homeStats) { homeStats.boardWins++; homeStats.boardPlayed++ }
+            if (awayStats) { awayStats.boardLosses++; awayStats.boardPlayed++ }
+          }
+        } else { // Draw
+          homePoints += 0.5
+          awayPoints += 0.5
+          if (homeStats) { homeStats.boardDraws++; homeStats.boardPlayed++ }
+          if (awayStats) { awayStats.boardDraws++; awayStats.boardPlayed++ }
+        }
+      }
+
+      // Track match-level results
+      const homeStats = teamMatchStats.get(match.homeTeamId)
+      const awayStats = teamMatchStats.get(match.awayTeamId)
+      if (homeStats) homeStats.played++
+      if (awayStats) awayStats.played++
+
+      if (homePoints > awayPoints) {
+        if (homeStats) homeStats.wins++
+        if (awayStats) awayStats.losses++
+      } else if (awayPoints > homePoints) {
+        if (awayStats) awayStats.wins++
+        if (homeStats) homeStats.losses++
+      } else {
+        if (homeStats) homeStats.draws++
+        if (awayStats) awayStats.draws++
+      }
+
+      // Loser is eliminated in this round
+      const loserId = homePoints < awayPoints ? match.homeTeamId : match.awayTeamId
+      if (!eliminationRound.has(loserId)) {
+        eliminationRound.set(loserId, round.roundNumber)
+      }
+    }
+  }
+
+  // Build standings
+  const totalRounds = relevantRounds.length
+  const standings: TeamStanding[] = teams.map(team => {
+    const elimRound = eliminationRound.get(team.id)
+    const stats = teamMatchStats.get(team.id)
+    const bracketPosition = !elimRound ? 'active'
+      : elimRound === totalRounds ? 'finalist'
+        : elimRound === totalRounds - 1 ? 'semifinalist'
+          : `round_${elimRound}`
+
+    return {
+      teamId: team.id,
+      teamName: team.name,
+      teamCode: team.code,
+      rank: 0,
+      played: stats?.boardPlayed || 0,
+      points: stats?.wins || 0,
+      totalWins: stats?.boardWins || 0,
+      draws: stats?.boardDraws || 0,
+      losses: stats?.boardLosses || 0,
+      matchWins: stats?.wins || 0,
+      matchDraws: stats?.draws || 0,
+      matchLosses: stats?.losses || 0,
+      tbDesk: 0,
+      tbBlack: 0,
+      eliminatedInRound: elimRound,
+      bracketPosition,
+    }
+  })
+
+  // Sort: non-eliminated first, then by elimination round descending (later = better)
+  standings.sort((a, b) => {
+    const aElim = a.eliminatedInRound ?? Infinity
+    const bElim = b.eliminatedInRound ?? Infinity
+    if (bElim !== aElim) return bElim - aElim
+    // Tiebreak: more match wins = better
+    return b.matchWins - a.matchWins
+  })
+
+  // Assign ranks
+  standings.forEach((s, i) => s.rank = i + 1)
+
+  return standings
+}
+

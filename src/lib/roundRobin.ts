@@ -1,6 +1,9 @@
-
 // ============================================================================
-// BERGER TABLES - ROUND ROBIN ALGORITHM
+// ROUND ROBIN PAIRING ENGINE — Generalized Circle Method
+// ============================================================================
+// Supports any team count (2..64+), single and double round robin.
+// Uses penalty-based optimizer for home/away assignment.
+// No hardcoded templates.
 // ============================================================================
 
 import { v4 as uuidv4 } from 'uuid'
@@ -12,561 +15,166 @@ import type {
   Game,
   RoundPairing,
   TeamPairing,
-  PlayerColor
+  PlayerColor,
+  PairingWarning,
 } from '../types'
+import {
+  optimizeRoundSides,
+  buildSideHistories,
+  generateValidationReport,
+  type PenaltyReport,
+} from './pairingPenalty'
 
 // ============================================================================
-// CONFIGURATION
+// CIRCLE METHOD — Raw Pairing Generation
 // ============================================================================
 
+/**
+ * Generate round robin pairings using the standard circle (polygon) method.
+ * Works for any N ≥ 2.
+ *
+ * For N teams (even): N-1 rounds, N/2 matches per round.
+ * For N teams (odd):  N rounds, (N-1)/2 matches + 1 BYE per round.
+ *
+ * Algorithm: Fix team[0], rotate teams[1..N-1] clockwise each round.
+ * Pair team[i] with team[N-1-i] within the rotated array.
+ *
+ * @returns Raw pairings (teamA vs teamB, no home/away assignment yet)
+ */
+export function generateCirclePairings(
+  teamIds: string[]
+): Array<{ pairings: Array<{ teamA: string; teamB: string }>; byeTeamId?: string }> {
+  if (teamIds.length < 2) return []
 
-
-// ============================================================================
-// PAIRING ALGORITHM - TODO: IMPLEMENT
-// ============================================================================
-
-export function generateBergerPairings(teamIds: string[]): RoundPairing[] {
-  console.log('🔵 generateBergerPairings called with teams:', teamIds)
-
-  // Step 1: Handle odd teams by adding BYE
-  const hasOddTeams = teamIds.length % 2 !== 0
-  const teams = hasOddTeams ? [...teamIds, 'BYE'] : [...teamIds]
+  const isOdd = teamIds.length % 2 !== 0
+  const teams = isOdd ? [...teamIds, 'BYE'] : [...teamIds]
   const n = teams.length
   const numRounds = n - 1
 
-  // Step 2: Generate pairings using Berger table (circle method)
-  const allPairings: Array<{ round: number; teamA: string; teamB: string }> = []
-  let rotation = [...teams]
+  const rounds: Array<{ pairings: Array<{ teamA: string; teamB: string }>; byeTeamId?: string }> = []
+
+  // Fixed element is teams[0], rotating pool is teams[1..n-1]
+  const fixed = teams[0]
+  let pool = teams.slice(1)
 
   for (let round = 0; round < numRounds; round++) {
-    for (let i = 0; i < n / 2; i++) {
-      allPairings.push({
-        round,
-        teamA: rotation[i],
-        teamB: rotation[n - 1 - i]
-      })
-    }
-    rotation = [rotation[0], rotation[n - 1], ...rotation.slice(1, n - 1)]
-  }
+    const roundPairings: Array<{ teamA: string; teamB: string }> = []
+    let byeTeamId: string | undefined
 
-  console.log('🔵 Generated', allPairings.length, 'pairings across', numRounds, 'rounds')
-
-  // Step 3: Create optimal H/A assignment using global optimization
-  // Key insight: assign H/A to maximize alternation while ensuring balance
-
-  // For each pairing, we have 2 choices: (teamA=H, teamB=A) or (teamA=A, teamB=H)
-  // We want to find an assignment that minimizes consecutive H/A and maximizes balance
-
-  // Initialize tracking
-  const teamSchedule = new Map<string, ('H' | 'A' | 'B')[]>()
-  teamIds.forEach(id => teamSchedule.set(id, []))
-
-  // Separate BYE pairings and real pairings
-  interface Pairing {
-    round: number
-    teamA: string
-    teamB: string
-    isBye: boolean
-    realTeam?: string  // For BYE pairings
-  }
-
-  const pairingsByRound: Pairing[][] = []
-  for (let r = 0; r < numRounds; r++) {
-    pairingsByRound[r] = []
-  }
-
-  for (const p of allPairings) {
-    const isBye = p.teamA === 'BYE' || p.teamB === 'BYE'
-    const realTeam = p.teamA === 'BYE' ? p.teamB : (p.teamB === 'BYE' ? p.teamA : undefined)
-    pairingsByRound[p.round].push({
-      round: p.round,
-      teamA: p.teamA,
-      teamB: p.teamB,
-      isBye,
-      realTeam
-    })
-  }
-
-  // Process round by round with smart H/A assignment
-  const rounds: RoundPairing[] = []
-
-  for (let round = 0; round < numRounds; round++) {
-    const roundPairings = pairingsByRound[round]
-    const pairings: TeamPairing[] = []
-
-    // First, handle BYE matches - assign based on what's needed for balance
-    for (const p of roundPairings) {
-      if (p.isBye && p.realTeam) {
-        const schedule = teamSchedule.get(p.realTeam) || []
-
-        // BYE doesn't affect consecutive, but helps balance
-        schedule.push('B')
-        teamSchedule.set(p.realTeam, schedule)
-
-        pairings.push({ homeTeamId: p.realTeam, awayTeamId: null })
+    // Pair fixed with pool[0]
+    const opponent = pool[0]
+    if (fixed === 'BYE') {
+      byeTeamId = opponent
+    } else if (opponent === 'BYE') {
+      byeTeamId = fixed
+    } else {
+      // Alternate who is listed first for variety
+      if (round % 2 === 0) {
+        roundPairings.push({ teamA: fixed, teamB: opponent })
+      } else {
+        roundPairings.push({ teamA: opponent, teamB: fixed })
       }
     }
 
-    // Now handle real matches
-    const realPairings = roundPairings.filter(p => !p.isBye)
+    // Pair remaining: pool[i] with pool[n-2-i]
+    for (let i = 1; i < pool.length / 2 + 0.5; i++) {
+      const j = pool.length - i
+      if (i >= j) break
+      const a = pool[i]
+      const b = pool[j]
 
-    // Sort pairings by urgency: teams with HH or AA pattern go first (most constrained)
-    const getUrgency = (teamId: string): number => {
-      const schedule = teamSchedule.get(teamId) || []
-      const realGames = schedule.filter(s => s !== 'B')
-      if (realGames.length < 2) return 0
-      const last2 = realGames.slice(-2)
-      if (last2[0] === last2[1]) return 2  // Has HH or AA - very urgent
-      return 0
-    }
-
-    // Sort by total urgency of both teams
-    realPairings.sort((a, b) => {
-      const urgA = getUrgency(a.teamA) + getUrgency(a.teamB)
-      const urgB = getUrgency(b.teamA) + getUrgency(b.teamB)
-      return urgB - urgA  // Most urgent first
-    })
-
-    // Calculate balance limits - each team should have targetH = targetA = totalGames/2
-    const totalGames = hasOddTeams ? numRounds - 1 : numRounds  // 8 games for 9 teams
-    const targetH = Math.ceil(totalGames / 2)  // 4 for 8 games
-    const targetA = Math.floor(totalGames / 2)  // 4 for 8 games
-
-    for (const p of realPairings) {
-      const scheduleA = teamSchedule.get(p.teamA) || []
-      const scheduleB = teamSchedule.get(p.teamB) || []
-      const realA = scheduleA.filter(s => s !== 'B')
-      const realB = scheduleB.filter(s => s !== 'B')
-
-      // Count current H/A
-      const hCountA = realA.filter(s => s === 'H').length
-      const aCountA = realA.filter(s => s === 'A').length
-      const hCountB = realB.filter(s => s === 'H').length
-      const aCountB = realB.filter(s => s === 'A').length
-
-      // Calculate remaining games for each team
-      const gamesPlayedA = hCountA + aCountA
-      const gamesPlayedB = hCountB + aCountB
-      const remainingA = totalGames - gamesPlayedA
-      const remainingB = totalGames - gamesPlayedB
-
-      // Dynamic max limits based on remaining games
-      // If a team needs X more H to reach target, they can have at most (current + remaining) H
-      // But also, if they have too many H, they MUST take A for remaining games
-      const hNeededA = targetH - hCountA  // How many more H does A need?
-      const aNeededA = targetA - aCountA  // How many more A does A need?
-      const hNeededB = targetH - hCountB
-      const aNeededB = targetA - aCountB
-
-      // A team MUST be home if: they need more H than remaining games allow (i.e., all remaining must be H)
-      const aMustBeHome = hNeededA > 0 && hNeededA >= remainingA
-      const bMustBeHome = hNeededB > 0 && hNeededB >= remainingB
-      // A team MUST be away if: they need more A than remaining games allow
-      const aMustBeAway = aNeededA > 0 && aNeededA >= remainingA
-      const bMustBeAway = aNeededB > 0 && aNeededB >= remainingB
-
-      // Check for consecutive patterns (to prevent 3+ in a row)
-      const last2A = realA.slice(-2)
-      const last2B = realB.slice(-2)
-      const aHasHH = last2A.length >= 2 && last2A[0] === 'H' && last2A[1] === 'H'
-      const aHasAA = last2A.length >= 2 && last2A[0] === 'A' && last2A[1] === 'A'
-      const bHasHH = last2B.length >= 2 && last2B[0] === 'H' && last2B[1] === 'H'
-      const bHasAA = last2B.length >= 2 && last2B[0] === 'A' && last2B[1] === 'A'
-
-      // Get last game for alternation preference
-      const lastA = realA.length > 0 ? realA[realA.length - 1] : null
-      const lastB = realB.length > 0 ? realB[realB.length - 1] : null
-
-      let homeTeam: string
-      let awayTeam: string
-
-      // PRIORITY 0: Hard balance constraints (MUST rules)
-      if (aMustBeHome && !bMustBeHome) {
-        homeTeam = p.teamA
-        awayTeam = p.teamB
-      } else if (bMustBeHome && !aMustBeHome) {
-        homeTeam = p.teamB
-        awayTeam = p.teamA
-      } else if (aMustBeAway && !bMustBeAway) {
-        homeTeam = p.teamB
-        awayTeam = p.teamA
-      } else if (bMustBeAway && !aMustBeAway) {
-        homeTeam = p.teamA
-        awayTeam = p.teamB
-      }
-      // PRIORITY 0.5: Already at max H or A (cannot exceed targetH or targetA)
-      else if (hCountA >= targetH && hCountB < targetH) {
-        // A has enough H, must be away
-        homeTeam = p.teamB
-        awayTeam = p.teamA
-      } else if (hCountB >= targetH && hCountA < targetH) {
-        // B has enough H, must be away
-        homeTeam = p.teamA
-        awayTeam = p.teamB
-      } else if (aCountA >= targetA && aCountB < targetA) {
-        // A has enough A, must be home
-        homeTeam = p.teamA
-        awayTeam = p.teamB
-      } else if (aCountB >= targetA && aCountA < targetA) {
-        // B has enough A, must be home
-        homeTeam = p.teamB
-        awayTeam = p.teamA
-      }
-      // PRIORITY 1: Avoid 3+ consecutive (MUST rules)
-      else if (aHasHH && !bHasHH) {
-        homeTeam = p.teamB
-        awayTeam = p.teamA
-      } else if (bHasHH && !aHasHH) {
-        homeTeam = p.teamA
-        awayTeam = p.teamB
-      } else if (aHasAA && !bHasAA) {
-        homeTeam = p.teamA
-        awayTeam = p.teamB
-      } else if (bHasAA && !aHasAA) {
-        homeTeam = p.teamB
-        awayTeam = p.teamA
-      }
-      // Conflict: both have HH or both have AA
-      else if (aHasHH && bHasHH) {
-        // Both need A - pick based on who needs more A
-        if (aNeededA >= aNeededB) {
-          homeTeam = p.teamB
-          awayTeam = p.teamA
-        } else {
-          homeTeam = p.teamA
-          awayTeam = p.teamB
-        }
-      } else if (aHasAA && bHasAA) {
-        // Both need H - pick based on who needs more H
-        if (hNeededA >= hNeededB) {
-          homeTeam = p.teamA
-          awayTeam = p.teamB
-        } else {
-          homeTeam = p.teamB
-          awayTeam = p.teamA
-        }
-      }
-      // PRIORITY 2: Strict alternation (H-A-H-A pattern)
-      else if (lastA === 'H' && lastB === 'A') {
-        // A wants A, B wants H - perfect match
-        homeTeam = p.teamB
-        awayTeam = p.teamA
-      } else if (lastA === 'A' && lastB === 'H') {
-        // A wants H, B wants A - perfect match
-        homeTeam = p.teamA
-        awayTeam = p.teamB
-      }
-      // PRIORITY 3: Both want same status - use balance as tiebreaker
-      else {
-        // Calculate who is further from balance
-        const balanceA = hCountA - aCountA  // positive = too many H
-        const balanceB = hCountB - aCountB
-
-        if (lastA === 'H' && lastB === 'H') {
-          // Both want A - give A to whoever has more H (more unbalanced toward H)
-          if (balanceA >= balanceB) {
-            homeTeam = p.teamB
-            awayTeam = p.teamA
-          } else {
-            homeTeam = p.teamA
-            awayTeam = p.teamB
-          }
-        } else if (lastA === 'A' && lastB === 'A') {
-          // Both want H - give H to whoever has more A (more unbalanced toward A)
-          if (balanceA <= balanceB) {
-            homeTeam = p.teamA
-            awayTeam = p.teamB
-          } else {
-            homeTeam = p.teamB
-            awayTeam = p.teamA
-          }
-        } else {
-          // No last game (first round) - use balance
-          if (balanceA < balanceB) {
-            homeTeam = p.teamA
-            awayTeam = p.teamB
-          } else if (balanceB < balanceA) {
-            homeTeam = p.teamB
-            awayTeam = p.teamA
-          } else {
-            // Perfect tie - use team index for determinism
-            homeTeam = p.teamA
-            awayTeam = p.teamB
-          }
-        }
-      }
-
-      // Record assignment
-      pairings.push({ homeTeamId: homeTeam, awayTeamId: awayTeam })
-      teamSchedule.get(homeTeam)?.push('H')
-      teamSchedule.get(awayTeam)?.push('A')
-    }
-
-    rounds.push({ roundNumber: round + 1, pairings })
-
-    console.log(`🔵 Round ${round + 1}:`, pairings.map(p =>
-      p.awayTeamId ? `${p.homeTeamId}(H) vs ${p.awayTeamId}(A)` : `${p.homeTeamId}(BYE)`
-    ).join(' | '))
-  }
-
-  // =========================================================================
-  // POST-PROCESSING REPAIR PHASE
-  // Aggressive repair that FORCES fixes for consecutive violations
-  // =========================================================================
-
-  // Rebuild schedule from rounds for repair
-  const rebuildSchedule = () => {
-    const schedule = new Map<string, ('H' | 'A' | 'B')[]>()
-    teamIds.forEach(id => schedule.set(id, []))
-
-    for (const round of rounds) {
-      for (const match of round.pairings) {
-        if (match.awayTeamId === null) {
-          schedule.get(match.homeTeamId)?.push('B')
-        } else {
-          schedule.get(match.homeTeamId)?.push('H')
-          schedule.get(match.awayTeamId)?.push('A')
-        }
-      }
-    }
-    return schedule
-  }
-
-  // Find teams with 3+ consecutive violations
-  const getConsecutiveViolations = (schedule: Map<string, ('H' | 'A' | 'B')[]>) => {
-    const violations: { teamId: string; type: 'H' | 'A'; startRealIdx: number; endRealIdx: number }[] = []
-
-    for (const teamId of teamIds) {
-      const seq = schedule.get(teamId) || []
-      const real = seq.filter(s => s !== 'B')
-
-      for (let i = 0; i < real.length - 2; i++) {
-        if (real[i] === real[i + 1] && real[i + 1] === real[i + 2]) {
-          violations.push({ teamId, type: real[i] as 'H' | 'A', startRealIdx: i, endRealIdx: i + 2 })
-        }
-      }
-    }
-    return violations
-  }
-
-  // Get balance violations
-  const getBalanceViolations = (schedule: Map<string, ('H' | 'A' | 'B')[]>) => {
-    const violations: { teamId: string; hCount: number; aCount: number; diff: number }[] = []
-
-    for (const teamId of teamIds) {
-      const seq = schedule.get(teamId) || []
-      const real = seq.filter(s => s !== 'B')
-      const hCount = real.filter(s => s === 'H').length
-      const aCount = real.filter(s => s === 'A').length
-      const diff = hCount - aCount
-      if (Math.abs(diff) > 1) {
-        violations.push({ teamId, hCount, aCount, diff })
-      }
-    }
-    return violations
-  }
-
-  // Calculate total score
-  const getScore = () => {
-    const schedule = rebuildSchedule()
-    const consec = getConsecutiveViolations(schedule)
-    const balance = getBalanceViolations(schedule)
-    return consec.length * 100 + balance.length * 50
-  }
-
-  // Find matches involving a team in specific rounds
-  const findMatchesForTeam = (teamId: string) => {
-    const matches: { roundIdx: number; matchIdx: number; isHome: boolean }[] = []
-    for (let r = 0; r < rounds.length; r++) {
-      for (let m = 0; m < rounds[r].pairings.length; m++) {
-        const match = rounds[r].pairings[m]
-        if (match.homeTeamId === teamId) {
-          matches.push({ roundIdx: r, matchIdx: m, isHome: true })
-        } else if (match.awayTeamId === teamId) {
-          matches.push({ roundIdx: r, matchIdx: m, isHome: false })
-        }
-      }
-    }
-    return matches
-  }
-
-  // Swap a match's H/A
-  const swapMatch = (roundIdx: number, matchIdx: number) => {
-    const match = rounds[roundIdx].pairings[matchIdx]
-    if (match.awayTeamId === null) return false
-    const temp = match.homeTeamId
-    match.homeTeamId = match.awayTeamId
-    match.awayTeamId = temp
-    return true
-  }
-
-  // Try to fix consecutive violations for a specific team
-  const fixConsecutiveForTeam = (teamId: string, type: 'H' | 'A'): boolean => {
-    const matches = findMatchesForTeam(teamId)
-    rebuildSchedule()  // Ensure schedule is up to date
-
-    // Find which rounds have the problematic consecutive pattern
-    // We need to flip one of the H's to A (or vice versa)
-    const problematicMatches = matches.filter(m => {
-      const match = rounds[m.roundIdx].pairings[m.matchIdx]
-      if (match.awayTeamId === null) return false
-      return m.isHome === (type === 'H')
-    })
-
-    const oldScore = getScore()
-
-    // Try swapping each problematic match
-    for (const pm of problematicMatches) {
-      if (swapMatch(pm.roundIdx, pm.matchIdx)) {
-        const newScore = getScore()
-        if (newScore < oldScore) {
-          console.log(`🔧 Fixed consecutive for ${teamId}: swapped R${pm.roundIdx + 1} (${oldScore}→${newScore})`)
-          return true
-        }
-        // Revert
-        swapMatch(pm.roundIdx, pm.matchIdx)
+      if (a === 'BYE') {
+        byeTeamId = b
+      } else if (b === 'BYE') {
+        byeTeamId = a
+      } else {
+        roundPairings.push({ teamA: a, teamB: b })
       }
     }
 
-    // If single swaps don't work, try double swaps
-    for (let i = 0; i < problematicMatches.length; i++) {
-      const pm1 = problematicMatches[i]
-      if (!swapMatch(pm1.roundIdx, pm1.matchIdx)) continue
+    rounds.push({ pairings: roundPairings, byeTeamId })
 
-      // Try swapping any other match in the schedule
-      for (let r = 0; r < rounds.length; r++) {
-        for (let m = 0; m < rounds[r].pairings.length; m++) {
-          if (r === pm1.roundIdx && m === pm1.matchIdx) continue
-          const match = rounds[r].pairings[m]
-          if (match.awayTeamId === null) continue
-
-          if (swapMatch(r, m)) {
-            const newScore = getScore()
-            if (newScore < oldScore) {
-              console.log(`🔧 Double fix for ${teamId}: R${pm1.roundIdx + 1} + R${r + 1} (${oldScore}→${newScore})`)
-              return true
-            }
-            // Revert second swap
-            swapMatch(r, m)
-          }
-        }
-      }
-
-      // Revert first swap
-      swapMatch(pm1.roundIdx, pm1.matchIdx)
-    }
-
-    return false
+    // Rotate pool: last element moves to front
+    pool = [pool[pool.length - 1], ...pool.slice(0, pool.length - 1)]
   }
-
-  // Try all single swaps
-  const repairSingleSwaps = (): boolean => {
-    const oldScore = getScore()
-    for (let r = 0; r < rounds.length; r++) {
-      for (let m = 0; m < rounds[r].pairings.length; m++) {
-        const match = rounds[r].pairings[m]
-        if (match.awayTeamId === null) continue
-
-        if (swapMatch(r, m)) {
-          const newScore = getScore()
-          if (newScore < oldScore) {
-            console.log(`🔧 Improved: swapped R${r + 1} (${oldScore}→${newScore})`)
-            return true
-          }
-          // Revert
-          swapMatch(r, m)
-        }
-      }
-    }
-    return false
-  }
-
-  // Try double swaps
-  const repairDoubleSwaps = (): boolean => {
-    const oldScore = getScore()
-
-    for (let r1 = 0; r1 < rounds.length; r1++) {
-      for (let m1 = 0; m1 < rounds[r1].pairings.length; m1++) {
-        const match1 = rounds[r1].pairings[m1]
-        if (match1.awayTeamId === null) continue
-
-        swapMatch(r1, m1)
-
-        for (let r2 = r1; r2 < rounds.length; r2++) {
-          const startM = r2 === r1 ? m1 + 1 : 0
-          for (let m2 = startM; m2 < rounds[r2].pairings.length; m2++) {
-            const match2 = rounds[r2].pairings[m2]
-            if (match2.awayTeamId === null) continue
-
-            swapMatch(r2, m2)
-
-            const newScore = getScore()
-            if (newScore < oldScore) {
-              console.log(`🔧 Double swap: R${r1 + 1} + R${r2 + 1} (${oldScore}→${newScore})`)
-              return true
-            }
-
-            // Revert second swap
-            swapMatch(r2, m2)
-          }
-        }
-
-        // Revert first swap
-        swapMatch(r1, m1)
-      }
-    }
-    return false
-  }
-
-  // Main repair loop
-  console.log(`🔧 Initial score: ${getScore()}`)
-
-  let improved = true
-  let iterations = 0
-  while (improved && iterations < 300) {
-    improved = false
-    iterations++
-
-    const schedule = rebuildSchedule()
-    const consecViolations = getConsecutiveViolations(schedule)
-
-    // Priority 1: Fix consecutive violations
-    for (const v of consecViolations) {
-      if (fixConsecutiveForTeam(v.teamId, v.type)) {
-        improved = true
-        break
-      }
-    }
-    if (improved) continue
-
-    // Priority 2: Single swaps
-    if (repairSingleSwaps()) { improved = true; continue }
-
-    // Priority 3: Double swaps (always try when there are still violations)
-    const hasViolations = getScore() > 0
-    if (hasViolations && repairDoubleSwaps()) { improved = true; continue }
-  }
-
-  console.log(`🔧 Final score: ${getScore()} after ${iterations} iterations`)
-
-  // Log final sequences after repair
-  const finalSchedule = rebuildSchedule()
-  console.log('📊 Final H/A sequences:')
-  teamIds.forEach(id => {
-    const seq = finalSchedule.get(id) || []
-    const real = seq.filter((s: string) => s !== 'B')
-    const hc = real.filter((s: string) => s === 'H').length
-    const ac = real.filter((s: string) => s === 'A').length
-    console.log(`  ${id}: ${seq.join('')} (H=${hc}, A=${ac})`)
-  })
-
-  console.log('✅ Generated rounds with Berger table + optimized H/A')
 
   return rounds
 }
 
+/**
+ * Generate pairings with home/away optimization.
+ * Returns RoundPairing[] with optimized side assignments.
+ */
+export function generateRRPairings(
+  teamIds: string[],
+  cycles: 1 | 2 = 1
+): { rounds: RoundPairing[]; report: PenaltyReport; warnings: PairingWarning[] } {
+  const rawRounds = generateCirclePairings(teamIds)
+  const allWarnings: PairingWarning[] = []
 
+  // Build optimized rounds for cycle 1
+  const histories = buildSideHistories(teamIds, [])
+  const optimizedRounds: RoundPairing[] = []
 
+  for (let i = 0; i < rawRounds.length; i++) {
+    const raw = rawRounds[i]
+    const { optimized, report } = optimizeRoundSides(raw.pairings, histories, raw.byeTeamId)
+    allWarnings.push(...report.warnings)
+
+    optimizedRounds.push({
+      roundNumber: i + 1,
+      pairings: optimized,
+    })
+
+    // Update histories for next round
+    for (const p of optimized) {
+      if (p.awayTeamId === null) {
+        histories.get(p.homeTeamId)?.push('B')
+      } else {
+        histories.get(p.homeTeamId)?.push('H')
+        histories.get(p.awayTeamId)?.push('A')
+      }
+    }
+  }
+
+  // Cycle 2 (double RR): swap home/away from cycle 1
+  if (cycles === 2) {
+    const cycle1Length = optimizedRounds.length
+    for (let i = 0; i < cycle1Length; i++) {
+      const original = optimizedRounds[i]
+      const swappedPairings: TeamPairing[] = original.pairings.map(p => {
+        if (p.awayTeamId === null) {
+          // BYE stays the same
+          return { homeTeamId: p.homeTeamId, awayTeamId: null }
+        }
+        // Swap home/away
+        return { homeTeamId: p.awayTeamId, awayTeamId: p.homeTeamId }
+      })
+
+      optimizedRounds.push({
+        roundNumber: cycle1Length + i + 1,
+        pairings: swappedPairings,
+      })
+
+      // Update histories
+      for (const p of swappedPairings) {
+        if (p.awayTeamId === null) {
+          histories.get(p.homeTeamId)?.push('B')
+        } else {
+          histories.get(p.homeTeamId)?.push('H')
+          histories.get(p.awayTeamId)?.push('A')
+        }
+      }
+    }
+  }
+
+  // Final validation report
+  const roundPairingsForReport = optimizedRounds.map(r => r.pairings)
+  const finalReport = generateValidationReport(teamIds, roundPairingsForReport)
+  allWarnings.push(...finalReport.warnings)
+
+  return { rounds: optimizedRounds, report: finalReport, warnings: allWarnings }
+}
 
 // ============================================================================
 // COLOR ASSIGNMENT
@@ -591,18 +199,19 @@ export function getPlayerColor(
 }
 
 // ============================================================================
-// ROUND GENERATION
+// ROUND GENERATION — Full Round/Match/Game objects
 // ============================================================================
 
 export function generateRounds(
   teams: Team[],
   players: Player[],
-  colorMode: 'alternating' | 'fixed' = 'alternating'
+  colorMode: 'alternating' | 'fixed' = 'alternating',
+  cycles: 1 | 2 = 1
 ): Round[] {
-  console.log('🎲 generateRounds called')
+  if (teams.length < 2) return []
 
   const teamIds = teams.map(t => t.id)
-  const pairings = generateBergerPairings(teamIds)
+  const { rounds: pairings } = generateRRPairings(teamIds, cycles)
 
   const rounds: Round[] = pairings.map((roundPairing) => {
     const roundId = uuidv4()
@@ -687,6 +296,87 @@ export function generateRounds(
 // VALIDATION
 // ============================================================================
 
+/**
+ * Validate Round Robin invariants:
+ * - Each pair meets exactly `cycles` times
+ * - No team plays twice in any round
+ * - Correct round count
+ * - Correct bye handling for odd team count
+ */
+export function validateRRInvariants(
+  rounds: Round[],
+  teamIds: string[],
+  cycles: 1 | 2 = 1
+): { valid: boolean; errors: string[] } {
+  const errors: string[] = []
+  const n = teamIds.length
+  const isOdd = n % 2 !== 0
+  const expectedRounds = isOdd ? n * cycles : (n - 1) * cycles
+
+  // Check round count
+  if (rounds.length !== expectedRounds) {
+    errors.push(`Expected ${expectedRounds} rounds, got ${rounds.length}`)
+  }
+
+  // Track pairings
+  const pairingCount = new Map<string, number>()
+
+
+  for (const round of rounds) {
+    const teamsThisRound = new Set<string>()
+
+    for (const match of round.matches) {
+      // Check team plays at most once per round
+      if (teamsThisRound.has(match.homeTeamId)) {
+        errors.push(`Team ${match.homeTeamId} plays twice in round ${round.roundNumber}`)
+      }
+      teamsThisRound.add(match.homeTeamId)
+
+      if (match.awayTeamId) {
+        if (teamsThisRound.has(match.awayTeamId)) {
+          errors.push(`Team ${match.awayTeamId} plays twice in round ${round.roundNumber}`)
+        }
+        teamsThisRound.add(match.awayTeamId)
+
+        // Track pairing
+        const key = [match.homeTeamId, match.awayTeamId].sort().join(':')
+        pairingCount.set(key, (pairingCount.get(key) || 0) + 1)
+      }
+    }
+  }
+
+  // Check each pair meets exactly `cycles` times
+  for (let i = 0; i < teamIds.length; i++) {
+    for (let j = i + 1; j < teamIds.length; j++) {
+      const key = [teamIds[i], teamIds[j]].sort().join(':')
+      const count = pairingCount.get(key) || 0
+      if (count !== cycles) {
+        errors.push(`Teams ${teamIds[i]} vs ${teamIds[j]}: expected ${cycles} meetings, got ${count}`)
+      }
+    }
+  }
+
+  // Check BYEs for odd team count
+  if (isOdd) {
+    const byeCounts = new Map<string, number>()
+    for (const round of rounds) {
+      for (const match of round.matches) {
+        if (match.awayTeamId === null) {
+          byeCounts.set(match.homeTeamId, (byeCounts.get(match.homeTeamId) || 0) + 1)
+        }
+      }
+    }
+    for (const id of teamIds) {
+      const count = byeCounts.get(id) || 0
+      if (count !== cycles) {
+        errors.push(`Team ${id}: expected ${cycles} bye(s), got ${count}`)
+      }
+    }
+  }
+
+  return { valid: errors.length === 0, errors }
+}
+
 export function validateRoundColors(round: Round, players: Player[]): boolean {
   for (const match of round.matches) {
     if (!match.awayTeamId) continue
@@ -711,8 +401,9 @@ export function validateRoundColors(round: Round, players: Player[]): boolean {
 export function validateHomeAwayAlternation(
   rounds: Round[],
   teams: Team[]
-): { valid: boolean; errors: string[] } {
+): { valid: boolean; errors: string[]; streakInfo: Map<string, { maxStreak: number; twoStreaks: number }> } {
   const errors: string[] = []
+  const streakInfo = new Map<string, { maxStreak: number; twoStreaks: number }>()
 
   for (const team of teams) {
     const statuses: ('home' | 'away' | 'bye')[] = []
@@ -728,15 +419,27 @@ export function validateHomeAwayAlternation(
     }
 
     const realStatuses = statuses.filter(s => s !== 'bye')
+    let maxStreak = 1
+    let currentStreak = 1
+    let twoStreaks = 0
+
     for (let i = 1; i < realStatuses.length; i++) {
       if (realStatuses[i] === realStatuses[i - 1]) {
-        errors.push(`Team ${team.name}: Consecutive ${realStatuses[i]}`)
-        break
+        currentStreak++
+        if (currentStreak === 2) twoStreaks++
+        if (currentStreak >= 3) {
+          errors.push(`Team ${team.name}: ${currentStreak}-streak of ${realStatuses[i]}`)
+        }
+      } else {
+        currentStreak = 1
       }
+      maxStreak = Math.max(maxStreak, currentStreak)
     }
+
+    streakInfo.set(team.id, { maxStreak, twoStreaks })
   }
 
-  return { valid: errors.length === 0, errors }
+  return { valid: errors.length === 0, errors, streakInfo }
 }
 
 export function getPlayerColorStats(
@@ -793,11 +496,13 @@ export function validateAllRoundsColors(
 // ============================================================================
 
 export const BergerTables = {
-  generateBergerPairings,
+  generateCirclePairings,
+  generateRRPairings,
   generateRounds,
   getPlayerColor,
   validateRoundColors,
   validateHomeAwayAlternation,
   validateAllRoundsColors,
   getPlayerColorStats,
+  validateRRInvariants,
 }

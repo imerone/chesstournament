@@ -8,7 +8,6 @@ import {
     Round
 } from '../types'
 import { fontData } from './fonts'
-import { getWhitePoints, getBlackPoints } from './standings'
 
 const PAGE = {
     W: 595.28,
@@ -113,54 +112,122 @@ export class BoardResultsReportGenerator {
         this.y += 15
 
         // 2. Data Processing
-        const numTeams = teams.length
         const maxBoards = Math.max(1, ...players.map(p => p.deskNumber))
 
-        // Final standings for the MESTO column
-        // We calculate them first to show ranks relative to the whole tournament
+        // Constants for tiebreaker calculations
+        const ALPHA = 0.50  // Board weight coefficient
+        const BETA = 0.10   // Black color bonus coefficient
+
+        // Board weight function: W(d) = 1 + α·(Dmax − d)/(Dmax − 1)
+        const getBoardWeight = (deskNumber: number): number => {
+            if (maxBoards === 1) return 1
+            return 1 + ALPHA * (maxBoards - deskNumber) / (maxBoards - 1)
+        }
+
+        // Final standings for the MESTO column using fair ranking methodology:
+        // 1) Points (Win=1, Draw=0.5, Loss=0)
+        // 2) TB-Desk (weighted by board number)
+        // 3) TB-Black (bonus for playing as black)
+        // 4) Number of wins
+        // 5) Alphabetical
         const teamResults = teams.map(team => {
             let totalGamePoints = 0
-            let matchPoints = 0
-            rounds.forEach(r => {
-                r.matches.forEach(m => {
+            let tbDesk = 0      // Weighted desk tiebreaker
+            let tbBlack = 0     // Black color bonus tiebreaker
+            let totalWins = 0   // Number of wins
+
+            const teamPlayersList = players.filter(p => p.teamId === team.id)
+
+            for (const r of rounds) {
+                for (const m of r.matches) {
+                    // Skip bye matches
+                    if (m.awayTeamId === null) continue
+
                     if (m.homeTeamId === team.id || m.awayTeamId === team.id) {
-                        let hPts = 0, aPts = 0
+                        // Process each game in the match
                         m.games.forEach(g => {
                             if (g.result) {
-                                hPts += getWhitePoints(g.result)
-                                aPts += getBlackPoints(g.result)
+                                const whitePlayer = teamPlayersList.find(p => p.id === g.whitePlayerId)
+                                const blackPlayer = teamPlayersList.find(p => p.id === g.blackPlayerId)
+
+                                let gamePoints = 0
+                                let isBlack = false
+                                let deskNumber = 1
+
+                                if (whitePlayer) {
+                                    // Our team played as white
+                                    deskNumber = whitePlayer.deskNumber
+                                    if (g.result === '1-0') {
+                                        gamePoints = 1
+                                        totalWins++
+                                    } else if (g.result === '0.5-0.5') {
+                                        gamePoints = 0.5
+                                    }
+                                } else if (blackPlayer) {
+                                    // Our team played as black
+                                    deskNumber = blackPlayer.deskNumber
+                                    isBlack = true
+                                    if (g.result === '0-1') {
+                                        gamePoints = 1
+                                        totalWins++
+                                    } else if (g.result === '0.5-0.5') {
+                                        gamePoints = 0.5
+                                    }
+                                }
+
+                                // Add to total points
+                                totalGamePoints += gamePoints
+
+                                // Add to TB-Desk (weighted by board)
+                                const boardWeight = getBoardWeight(deskNumber)
+                                tbDesk += gamePoints * boardWeight
+
+                                // Add to TB-Black (bonus for black)
+                                if (isBlack) {
+                                    tbBlack += gamePoints * (1 + BETA)
+                                }
                             }
                         })
-                        const isHome = m.homeTeamId === team.id
-                        const myPts = isHome ? hPts : aPts
-                        const oppPts = isHome ? aPts : hPts
-                        totalGamePoints += myPts
-                        if (myPts > oppPts) matchPoints += 2
-                        else if (myPts === oppPts && myPts > 0) matchPoints += 1
                     }
-                })
-            })
-            return { id: team.id, totalGamePoints, matchPoints, name: team.name }
+                }
+            }
+            return {
+                id: team.id,
+                totalGamePoints,
+                tbDesk,
+                tbBlack,
+                totalWins,
+                name: team.name
+            }
         })
 
-        // Sort to get ranks
+        // Sort using fair ranking: Points ↓ → TB-Desk ↓ → TB-Black ↓ → Wins ↓ → Alphabetical
         teamResults.sort((a, b) => {
+            // 1. Total points (descending)
             if (b.totalGamePoints !== a.totalGamePoints) return b.totalGamePoints - a.totalGamePoints
-            if (b.matchPoints !== a.matchPoints) return b.matchPoints - a.matchPoints
+            // 2. TB-Desk weighted score (descending)
+            if (b.tbDesk !== a.tbDesk) return b.tbDesk - a.tbDesk
+            // 3. TB-Black bonus (descending)
+            if (b.tbBlack !== a.tbBlack) return b.tbBlack - a.tbBlack
+            // 4. Number of wins (descending)
+            if (b.totalWins !== a.totalWins) return b.totalWins - a.totalWins
+            // 5. Alphabetical (ascending)
             return a.name.localeCompare(b.name)
         })
 
         const rankMap = new Map(teamResults.map((tr, i) => [tr.id, i + 1]))
 
-        // Build the table rows
+        const numRounds = rounds.length
+
+        // Build the table rows - iterate by ROUND, not by opponent
         const body: any[] = []
 
         teams.forEach((team, teamIdx) => {
             const teamNum = teamIdx + 1
             const teamPlayers = players.filter(p => p.teamId === team.id).sort((a, b) => a.deskNumber - b.deskNumber)
 
-            // Recalculate team total based on wins only
-            let teamTotalWins = 0
+            // Calculate team match-level wins
+            let teamMatchWins = 0
 
             // Create a block of rows for each team
             for (let b = 1; b <= maxBoards + 1; b++) {
@@ -177,79 +244,91 @@ export class BoardResultsReportGenerator {
                 }
 
                 let pWins = 0
-                for (let oppIdx = 0; oppIdx < numTeams; oppIdx++) {
-                    const opponent = teams[oppIdx]
-                    if (opponent.id === team.id) {
-                        row.results.push('')
+
+                // Iterate through each ROUND (not opponent)
+                for (let roundIdx = 0; roundIdx < numRounds; roundIdx++) {
+                    const round = rounds[roundIdx]
+
+                    // Find the match for this team in this round
+                    const match = round.matches.find(m =>
+                        m.homeTeamId === team.id || m.awayTeamId === team.id
+                    )
+
+                    // If no match found or it's a bye (awayTeamId is null and this team is home)
+                    if (!match || (match.awayTeamId === null && match.homeTeamId === team.id)) {
+                        // This team has a bye in this round
+                        row.results.push('-')
                         continue
                     }
 
                     let matchResult = '-'
-                    rounds.forEach(r => {
-                        r.matches.forEach(m => {
-                            if ((m.homeTeamId === team.id && m.awayTeamId === opponent.id) ||
-                                (m.awayTeamId === team.id && m.homeTeamId === opponent.id)) {
 
-                                if (isSumRow) {
-                                    let matchWins = 0
-                                    m.games.forEach(g => {
-                                        if (g.result) {
-                                            const isHome = m.homeTeamId === team.id
-                                            const res = g.result
-                                            // Check if the game result is a win or draw for the current team
-                                            if (isHome) {
-                                                const p = players.find(x => x.id === (g.whitePlayerId || g.blackPlayerId))
-                                                if (p && p.teamId === team.id) {
-                                                    if (res === '1-0' && g.whitePlayerId === p.id) matchWins++
-                                                    else if (res === '0-1' && g.blackPlayerId === p.id) matchWins++
-                                                    else if (res === '0.5-0.5') matchWins += 0.5
-                                                }
-                                            } else {
-                                                const p = players.find(x => x.id === (g.whitePlayerId || g.blackPlayerId))
-                                                if (p && p.teamId === team.id) {
-                                                    if (res === '1-0' && g.whitePlayerId === p.id) matchWins++
-                                                    else if (res === '0-1' && g.blackPlayerId === p.id) matchWins++
-                                                    else if (res === '0.5-0.5') matchWins += 0.5
-                                                }
-                                            }
-                                        }
-                                    })
-                                    matchResult = matchWins > 0 ? matchWins.toString() : '-'
-                                } else if (player) {
-                                    const game = m.games.find(g => g.whitePlayerId === player.id || g.blackPlayerId === player.id)
-                                    if (game && game.result) {
-                                        const res = game.result
-                                        const win = (game.whitePlayerId === player.id && res === '1-0') ||
-                                            (game.blackPlayerId === player.id && res === '0-1')
-                                        const draw = res === '0.5-0.5'
+                    if (isSumRow) {
+                        // Sum row: calculate match outcome (team-level W/D/L)
+                        let teamPoints = 0
+                        let opponentPoints = 0
+                        let hasResult = false
+                        match.games.forEach(g => {
+                            if (g.result) {
+                                hasResult = true
+                                const res = g.result
+                                const whitePlayer = players.find(x => x.id === g.whitePlayerId)
+                                const blackPlayer = players.find(x => x.id === g.blackPlayerId)
 
-                                        if (win) {
-                                            matchResult = '1'
-                                            pWins++
-                                        } else if (draw) {
-                                            matchResult = '½'
-                                            pWins += 0.5
-                                        } else {
-                                            matchResult = '-'
-                                        }
-                                    }
+                                if (whitePlayer && whitePlayer.teamId === team.id) {
+                                    if (res === '1-0') { teamPoints += 1 }
+                                    else if (res === '0.5-0.5') { teamPoints += 0.5; opponentPoints += 0.5 }
+                                    else if (res === '0-1') { opponentPoints += 1 }
+                                } else if (blackPlayer && blackPlayer.teamId === team.id) {
+                                    if (res === '0-1') { teamPoints += 1 }
+                                    else if (res === '0.5-0.5') { teamPoints += 0.5; opponentPoints += 0.5 }
+                                    else if (res === '1-0') { opponentPoints += 1 }
                                 }
                             }
                         })
-                    })
+                        if (hasResult) {
+                            if (teamPoints > opponentPoints) {
+                                matchResult = 'В'  // Win
+                                teamMatchWins++
+                            } else if (teamPoints === opponentPoints) {
+                                matchResult = 'Н'  // Draw
+                            } else {
+                                matchResult = 'П'  // Loss
+                            }
+                        }
+                    } else if (player) {
+                        // Player row: find this player's game in the match
+                        const game = match.games.find(g => g.whitePlayerId === player.id || g.blackPlayerId === player.id)
+                        if (game && game.result) {
+                            const res = game.result
+                            const win = (game.whitePlayerId === player.id && res === '1-0') ||
+                                (game.blackPlayerId === player.id && res === '0-1')
+                            const draw = res === '0.5-0.5'
+
+                            if (win) {
+                                matchResult = '1'
+                                pWins += 1
+                            } else if (draw) {
+                                matchResult = '½'
+                                pWins += 0.5
+                            } else {
+                                matchResult = '0'
+                            }
+                        }
+                    }
+
                     row.results.push(matchResult)
                 }
 
-                row.totalPoints = isSumRow ? '' : (pWins > 0 ? pWins.toString() : '-')
-                if (!isSumRow) teamTotalWins += pWins
-                row.teamTotalWins = teamTotalWins // We'll overwrite later or use properly
+                row.totalPoints = isSumRow ? '' : (pWins > 0 ? (pWins % 1 === 0 ? pWins.toString() : pWins.toFixed(1)) : '-')
+                row.teamTotalWins = teamMatchWins
                 body.push(row)
             }
 
-            // Set the correctly calculated team total for all rows in this team's block
+            // Set the final match wins count for all rows in this team's block
             const startIdx = body.length - (maxBoards + 1)
             for (let i = 0; i <= maxBoards; i++) {
-                body[startIdx + i].teamTotalWins = teamTotalWins
+                body[startIdx + i].teamTotalWins = teamMatchWins.toString()
             }
         })
 
@@ -260,12 +339,12 @@ export class BoardResultsReportGenerator {
             r.boardNum,
             ...r.results,
             r.totalPoints,
-            r.teamTotalWins, // Changed from r.totalTeamPoints to r.teamTotalWins
+            r.teamTotalWins,
             r.rank
         ])
 
         // 3. Render Table
-        // Custom headers to match the photo
+        // Custom headers - columns are now ROUNDS, not opponents
         autoTable(this.doc, {
             startY: this.y,
             head: [
@@ -273,12 +352,12 @@ export class BoardResultsReportGenerator {
                     { content: '№', rowSpan: 2 },
                     { content: 'Наименования команд', rowSpan: 2 },
                     { content: 'Д\nО\nС\nК\nА', rowSpan: 2 },
-                    { content: 'ТУРЫ', colSpan: numTeams },
+                    { content: 'ТУРЫ', colSpan: numRounds },
                     { content: 'О\nЧ\nК\nИ', rowSpan: 2 },
                     { content: 'В\nС\nЕ\nГ\nО', rowSpan: 2 },
                     { content: 'М\nЕ\nС\nТ\nО', rowSpan: 2 }
                 ],
-                [...teams.map((_, i) => (i + 1).toString())]
+                [...rounds.map((_, i) => (i + 1).toString())]
             ],
             body: finalRows,
             theme: 'grid',
@@ -310,7 +389,7 @@ export class BoardResultsReportGenerator {
 
                 // Merging team info
                 if (data.section === 'body') {
-                    if (data.column.index === 0 || data.column.index === 1 || data.column.index === numTeams + 4 || data.column.index === numTeams + 5) {
+                    if (data.column.index === 0 || data.column.index === 1 || data.column.index === numRounds + 4 || data.column.index === numRounds + 5) {
                         if (innerRow === 0) {
                             data.cell.rowSpan = numRowsPerTeam
                         } else {

@@ -16,8 +16,11 @@ import {
   Player,
   Round,
 } from '../types'
-import { ru } from '../i18n/ru'
+import { ru as ruTranslations } from '../i18n/ru'
 import { fontData } from './fonts'
+
+// All PDFs are strictly Russian
+const t_pdf = ruTranslations
 
 // PDF Configuration (A4)
 const PAGE_WIDTH = 210 // A4 width in mm
@@ -25,7 +28,6 @@ const PAGE_HEIGHT = 297 // A4 height in mm
 const MARGIN_LEFT = 20
 const MARGIN_RIGHT = 20
 const MARGIN_TOP = 20
-const CONTENT_WIDTH = PAGE_WIDTH - (MARGIN_LEFT + MARGIN_RIGHT)
 
 // University Red Theme
 // University Red Theme
@@ -77,11 +79,11 @@ function initializePDF(orientation: 'portrait' | 'landscape' = 'portrait'): jsPD
 
   // Set document metadata
   doc.setProperties({
-    title: ru.pdf.tournamentReport,
+    title: t_pdf.pdf.tournamentReport,
     subject: '',
     author: '',
     keywords: 'шахматы, турнир, круговая система, командный зачёт',
-    creator: 'Narxoz Chess v3.0',
+    creator: 'Curius v2.0',
   })
 
   return doc
@@ -100,73 +102,75 @@ export async function generateRoundSheet(
   round: Round
 ): Promise<jsPDF> {
   const doc = initializePDF('portrait')
+  const ru = ruTranslations // Strictly Russian for protocol
 
   // Get team map
   const teamMap = new Map(teams.map((t) => [t.id, t]))
   const playerMap = new Map(players.map((p) => [p.id, p]))
 
-  // Matches - one match per page
+  let yPos = MARGIN_TOP
+
+  // HEADER - Compact
+  doc.setFontSize(14)
+  doc.setFont(FONT_SANS || 'helvetica', 'bold')
+  doc.text(tournament.name, PAGE_WIDTH / 2, yPos, { align: 'center' })
+  yPos += 7
+  doc.text(`${ru.round.roundN} ${round.roundNumber}`, PAGE_WIDTH / 2, yPos, { align: 'center' })
+  yPos += 8
+
+  // Matches
   for (let matchIndex = 0; matchIndex < round.matches.length; matchIndex++) {
     const match = round.matches[matchIndex]
-
-    if (matchIndex > 0) {
-      doc.addPage()
-    }
-
-    let yPos = MARGIN_TOP
-
     const homeTeam = teamMap.get(match.homeTeamId)
     const awayTeam = match.awayTeamId ? teamMap.get(match.awayTeamId) : null
 
-    // HEADER
-    doc.setFontSize(18)
-    doc.setFont(FONT_SANS || 'helvetica', 'bold')
-    doc.text(ru.pdf.roundSheet.toUpperCase(), PAGE_WIDTH / 2, yPos, { align: 'center' })
-    yPos += 10
-
-    doc.setFontSize(12)
-    doc.setFont(FONT_SANS || 'helvetica', 'normal')
-    doc.text(tournament.name, PAGE_WIDTH / 2, yPos, { align: 'center' })
-    yPos += 7
-    doc.text(`${ru.round.roundN} ${round.roundNumber}`, PAGE_WIDTH / 2, yPos, { align: 'center' })
-    yPos += 15
+    // Check for page overflow
+    const estimatedMatchHeight = awayTeam ? (match.games.length * 8 + 20) : 12
+    if (yPos + estimatedMatchHeight > PAGE_HEIGHT - 15) {
+      doc.addPage()
+      yPos = MARGIN_TOP
+    }
 
     // BYE
     if (!awayTeam) {
-      doc.setFontSize(14)
+      doc.setFontSize(11)
       doc.setFont(FONT_SANS || 'helvetica', 'bold')
       doc.text(`${homeTeam?.code || homeTeam?.name} - ${ru.match.bye}`, PAGE_WIDTH / 2, yPos, { align: 'center' })
+      yPos += 10
       continue
     }
 
-    // MATCH INFO - PROTOCOL STYLE
-    // Team Names with VS
-    doc.setFontSize(16)
+    // MATCH INFO
+    doc.setFontSize(11)
     doc.setFont(FONT_SANS || 'helvetica', 'bold')
 
-    // Left Team
-    doc.text(homeTeam?.code || homeTeam?.name || '', MARGIN_LEFT, yPos)
+    // Left Team (Home)
+    doc.text(`${homeTeam?.code || homeTeam?.name || ''} (${ru.match.home})`, MARGIN_LEFT, yPos)
 
     // VS
-    doc.setFontSize(12)
+    doc.setFontSize(9)
     doc.text('VS', PAGE_WIDTH / 2, yPos, { align: 'center' })
 
-    // Right Team
-    doc.setFontSize(16)
-    doc.text(awayTeam?.code || awayTeam?.name || '', PAGE_WIDTH - MARGIN_RIGHT, yPos, { align: 'right' })
+    // Right Team (Away)
+    doc.setFontSize(11)
+    doc.text(`${awayTeam?.code || awayTeam?.name || ''} (${ru.match.away})`, PAGE_WIDTH - MARGIN_RIGHT, yPos, { align: 'right' })
 
-    yPos += 15
+    yPos += 5
 
     // Games Data
     const gamesData = match.games.map((game) => {
       const whitePlayer = playerMap.get(game.whitePlayerId)
       const blackPlayer = playerMap.get(game.blackPlayerId)
+      const whiteTeam = whitePlayer ? teamMap.get(whitePlayer.teamId) : null
+      const blackTeam = blackPlayer ? teamMap.get(blackPlayer.teamId) : null
+      const whiteName = whitePlayer ? `${whitePlayer.name} (${whiteTeam?.code || ''})` : ''
+      const blackName = blackPlayer ? `${blackPlayer.name} (${blackTeam?.code || ''})` : ''
 
       return [
         game.deskNumber.toString(),
-        whitePlayer?.name || '',
+        whiteName,
         '', // Result 
-        blackPlayer?.name || '',
+        blackName,
         '', // Signature
       ]
     })
@@ -178,66 +182,54 @@ export async function generateRoundSheet(
       margin: { left: MARGIN_LEFT, right: MARGIN_RIGHT },
       theme: 'grid',
       headStyles: {
-        fillColor: [255, 255, 255],
+        fillColor: [245, 245, 245],
         textColor: 0,
         lineWidth: 0.1,
         lineColor: 0,
         fontStyle: 'bold',
         halign: 'center',
         font: FONT_SANS || 'helvetica',
-        fontSize: 10,
+        fontSize: 8,
       },
       styles: {
         font: FONT_SANS || 'helvetica',
-        fontSize: 11,
-        cellPadding: 6, // Good padding for writing
+        fontSize: 9,
+        cellPadding: 1.5, // Ultra compact
         textColor: 0,
         lineColor: 0,
         lineWidth: 0.1,
         valign: 'middle',
       },
       columnStyles: {
-        0: { halign: 'center', cellWidth: 15 }, // Desk
-        1: { halign: 'left' }, // White
-        2: { halign: 'center', cellWidth: 30 }, // Result
-        3: { halign: 'left' }, // Black
-        4: { halign: 'center', cellWidth: 35 }, // Signature
+        0: { halign: 'center', cellWidth: 8 },
+        1: { halign: 'left' },
+        2: { halign: 'center', cellWidth: 15 },
+        3: { halign: 'left' },
+        4: { halign: 'center', cellWidth: 20 },
       },
     })
 
-    yPos = (doc as any).lastAutoTable.finalY + 15
+    yPos = (doc as any).lastAutoTable.finalY + 4
 
-    // TOTAL SCORE
-    doc.setFontSize(12)
+    // TOTAL SCORE & SIGNATURES (Combined line)
+    doc.setFontSize(9)
     doc.setFont(FONT_SANS || 'helvetica', 'bold')
-    doc.text(`${ru.match.score}:  __________  :  __________`, PAGE_WIDTH / 2, yPos, { align: 'center' })
-    yPos += 30
+    doc.text(`${ru.match.score}:  __________ : __________    ${ru.team.captain}: _________ / _________`, PAGE_WIDTH / 2, yPos, { align: 'center' })
 
-    // SIGNATURES AREA
-    const colWidth = (CONTENT_WIDTH) / 2
-
-    doc.setFontSize(10)
-    doc.setFont(FONT_SANS || 'helvetica', 'normal')
-
-    // Home Captain
-    doc.text(`${ru.team.captain} (${homeTeam?.code || homeTeam?.name}):`, MARGIN_LEFT, yPos)
-    doc.line(MARGIN_LEFT, yPos + 10, MARGIN_LEFT + colWidth - 20, yPos + 10)
-
-    // Away Captain
-    // Away Captain
-    doc.text(`${ru.team.captain} (${awayTeam?.code || awayTeam?.name}):`, MARGIN_LEFT + colWidth, yPos)
-    doc.line(MARGIN_LEFT + colWidth, yPos + 10, PAGE_WIDTH - MARGIN_RIGHT, yPos + 10)
-
-    yPos += 25
-
-    // ARBITER
-    doc.text(`${ru.pdf.arbiterSignature}:`, MARGIN_LEFT, yPos)
-    doc.line(MARGIN_LEFT + 40, yPos + 10, MARGIN_LEFT + 100, yPos + 10)
-
-    // Footer
-    doc.setFontSize(8)
-    doc.text(new Date().toLocaleDateString('ru-RU'), PAGE_WIDTH - MARGIN_RIGHT, PAGE_HEIGHT - 10, { align: 'right' })
+    yPos += 10
   }
+
+  // FINAL FOOTER
+  if (yPos > PAGE_HEIGHT - 15) {
+    doc.addPage()
+    yPos = MARGIN_TOP
+  }
+  yPos += 3
+  doc.setFontSize(9)
+  doc.text(`${ru.pdf.arbiterSignature}: _______________________`, MARGIN_LEFT, yPos)
+
+  doc.setFontSize(8)
+  doc.text(new Date().toLocaleDateString('ru-RU'), PAGE_WIDTH - MARGIN_RIGHT, PAGE_HEIGHT - 8, { align: 'right' })
 
   return doc
 }
@@ -365,16 +357,16 @@ function calculateReportData(
 
       if (taS && tbS) {
         if (rankingMode === 'points') {
-          // Ranking Mode: Match Points (Win=2, Draw=1, Loss=0)
+          // Ranking Mode: Match Points (Win=1, Draw=0.5, Loss=0)
           if (aWinsCount > bWinsCount) {
-            taS.points += 2.0; taS.wins++
+            taS.points += 1.0; taS.wins++
             tbS.losses++
           } else if (bWinsCount > aWinsCount) {
-            tbS.points += 2.0; tbS.wins++
+            tbS.points += 1.0; tbS.wins++
             taS.losses++
           } else if (aWinsCount > 0 || bWinsCount > 0) { // Only award draw points if there were actual game points
-            taS.points += 1.0; taS.draws++
-            tbS.points += 1.0; tbS.draws++
+            taS.points += 0.5; taS.draws++
+            tbS.points += 0.5; tbS.draws++
           }
         } else {
           // Ranking Mode: Game Points (Sum of wins)
@@ -481,7 +473,7 @@ export async function generateFullReport(
   doc.setFontSize(24)
   doc.setFont(FONT_SERIF || 'helvetica', 'bold')
   doc.setTextColor(193, 18, 31)
-  const tName = tournament.name ? tournament.name.toUpperCase() : ru.pdf.tournamentReport
+  const tName = tournament.name ? tournament.name.toUpperCase() : t_pdf.pdf.tournamentReport
 
   // Wrap text
   const nameLines = doc.splitTextToSize(tName, PAGE_WIDTH - 60)
@@ -721,9 +713,11 @@ export async function generateFullReport(
     styles: { fontSize: 8, font: FONT_SERIF || 'helvetica' }
   })
 
-  // 6. ROUNDS (No Header)
+  // 6. ROUNDS — Detailed calculation breakdown
 
   const sortedRounds = [...rounds].sort((a, b) => a.roundNumber - b.roundNumber)
+  const maxDesk = players.reduce((max, p) => Math.max(max, p.deskNumber), 1)
+  const deskWeight = (d: number) => maxDesk <= 1 ? 1.0 : (1.0 + alpha * (maxDesk - d) / (maxDesk - 1))
 
   for (const round of sortedRounds) {
     doc.addPage()
@@ -741,47 +735,129 @@ export async function generateFullReport(
       const tB = teams.find(t => t.id === m.awayTeamId)
       if (!tB) continue
 
-      let scoreA = 0, scoreB = 0
+
+
+      // Build detailed game rows
+      const gData: (string | number)[][] = []
+      let totalPtsA = 0, totalPtsB = 0
+
       m.games.forEach(g => {
+        const whitePlayer = players.find(p => p.id === g.whitePlayerId)
+        const blackPlayer = players.find(p => p.id === g.blackPlayerId)
+
+        // Determine home (A) vs away (B)
+        let playerA = whitePlayer
+        let playerB = blackPlayer
+        let blackSide = 'B' // B plays black by default
+
+        if (whitePlayer && whitePlayer.teamId !== m.homeTeamId) {
+          // Home team plays black
+          playerA = blackPlayer
+          playerB = whitePlayer
+          blackSide = 'A'
+        }
+
+        // Calculate points
+        let ptsA = 0, ptsB = 0
         const res = g.result
-        // Assuming games have result string
-        if (res === '1-0') { if (players.find(p => p.id === g.whitePlayerId)?.teamId === m.homeTeamId) scoreA++; else scoreB++; }
-        else if (res === '0-1') { if (players.find(p => p.id === g.whitePlayerId)?.teamId === m.homeTeamId) scoreB++; else scoreA++; }
-        else if (res === '0.5-0.5') { scoreA += 0.5; scoreB += 0.5; }
+        if (res === '1-0') {
+          if (whitePlayer?.teamId === m.homeTeamId) { ptsA = 1; ptsB = 0 }
+          else { ptsA = 0; ptsB = 1 }
+        } else if (res === '0-1') {
+          if (blackPlayer?.teamId === m.homeTeamId) { ptsA = 1; ptsB = 0 }
+          else { ptsA = 0; ptsB = 1 }
+        } else if (res === '0.5-0.5') {
+          ptsA = 0.5; ptsB = 0.5
+        }
+
+        totalPtsA += ptsA
+        totalPtsB += ptsB
+
+        const wd = deskWeight(g.deskNumber)
+        const tbDeskA = ptsA * wd
+        const tbDeskB = ptsB * wd
+
+        gData.push([
+          g.deskNumber.toString(),
+          playerA?.name || '—',
+          playerB?.name || '—',
+          res || '',
+          ptsA.toFixed(2),
+          ptsB.toFixed(2),
+          wd.toFixed(3),
+          tbDeskA.toFixed(3),
+          tbDeskB.toFixed(3),
+          blackSide
+        ])
       })
 
+      // Totals row
+      gData.push([
+        '',
+        '',
+        '',
+        'Итого:',
+        totalPtsA.toFixed(2),
+        totalPtsB.toFixed(2),
+        '',
+        '',
+        '',
+        ''
+      ])
+
+      // Match header text
       doc.setFontSize(10)
       doc.setTextColor(0)
-      doc.setFont(FONT_SERIF || 'helvetica', 'normal')
-      // Bold Names and Scores
-      // Manual bolding simulation or just bold simple
-      // Script used specific bolding. I'll just use bold for the line for simplicity or plain
-      // User asked for "exact design". Python: names and score were bold.
-      // I will use simple text line for now, user cares about Protocols more?
-      // Wait, user asked for exact design for "Full Tournament Report" too.
-      // Python: `<b>{ta_name}</b> vs <b>{tb_name}</b> — Счёт: <b>...</b>`
-
-      doc.text(`${tA?.code || tA?.name} vs ${tB?.code || tB?.name} — ${ru.match.score}: ${scoreA} : ${scoreB}`, 20, yPos)
-
+      doc.setFont(FONT_SERIF || 'helvetica', 'bold')
+      doc.text(`${tA?.code || tA?.name} vs ${tB?.code || tB?.name} — ${t_pdf.match.score}: ${totalPtsA} : ${totalPtsB}`, 20, yPos)
       yPos += 6
 
-      // Games table small?
-      const gData = m.games.map(g => {
-        const w = players.find(p => p.id === g.whitePlayerId)
-        const b = players.find(p => p.id === g.blackPlayerId)
-        return [g.deskNumber, w?.name || '', g.result, b?.name || '']
-      })
+      // Check page overflow
+      const estimatedHeight = (gData.length + 1) * 6 + 10
+      if (yPos + estimatedHeight > PAGE_HEIGHT - 20) {
+        doc.addPage()
+        yPos = 30
+      }
 
       // @ts-ignore
       doc.autoTable({
         startY: yPos,
-        head: [['#', 'White', 'Res', 'Black']],
+        head: [['Доска', 'A (игрок)', 'B (игрок)', 'Результат', 'Очки A', 'Очки B', 'W(d)', 'TB-Desk A', 'TB-Desk B', 'Чёрные']],
         body: gData,
-        margin: { left: 20 },
-        tableWidth: 100,
+        margin: { left: 20, right: 20 },
         theme: 'grid',
-        styles: { fontSize: 8, font: FONT_SERIF || 'helvetica' },
-        headStyles: { fillColor: [200, 200, 200], textColor: 0 }
+        styles: {
+          fontSize: 7,
+          font: FONT_SERIF || 'helvetica',
+          cellPadding: 1.5,
+          halign: 'center',
+          valign: 'middle'
+        },
+        headStyles: {
+          fillColor: [193, 18, 31],
+          textColor: 255,
+          fontStyle: 'bold',
+          fontSize: 7
+        },
+        columnStyles: {
+          0: { cellWidth: 14 },  // Доска
+          1: { cellWidth: 35, halign: 'left' },  // A (игрок)
+          2: { cellWidth: 35, halign: 'left' },  // B (игрок)
+          3: { cellWidth: 18 },  // Результат
+          4: { cellWidth: 15 },  // Очки A
+          5: { cellWidth: 15 },  // Очки B
+          6: { cellWidth: 14 },  // W(d)
+          7: { cellWidth: 18 },  // TB-Desk A
+          8: { cellWidth: 18 },  // TB-Desk B
+          9: { cellWidth: 14 },  // Чёрные
+        },
+        didParseCell: (data: any) => {
+          // Style the totals row
+          if (data.section === 'body' && data.row.index === gData.length - 1) {
+            data.cell.styles.fontStyle = 'bold'
+            data.cell.styles.fillColor = [245, 245, 245]
+          }
+        }
       })
 
       // @ts-ignore
@@ -819,7 +895,7 @@ export async function generateTournamentProtocols(
     teamPlayers.get(p.teamId)!.set(p.deskNumber, p)
   })
 
-  // 1. ROSTERS PAGE (Compact Grid - 2 Columns)
+  // 1. ROSTERS PAGE (Compact Grid - 2 Columns, rendered sequentially per column)
   let yPos = MARGIN + 25
 
   // Header
@@ -828,6 +904,9 @@ export async function generateTournamentProtocols(
   doc.text(tournament.name, PAGE_WIDTH / 2, yPos, { align: 'center' })
   yPos += 10
 
+  // Calculate max boards dynamically
+  const maxBoards = Math.max(1, ...players.map(p => p.deskNumber))
+
   // Grid Calculations (2 columns)
   const COLS = 2
   const COL_GAP = 10
@@ -835,62 +914,112 @@ export async function generateTournamentProtocols(
 
   // Distribute teams to columns
   const teamsPerCol = Math.ceil(sortedTeams.length / COLS)
-  const columns: Team[][] = [[], []]
+  const col1Teams = sortedTeams.slice(0, teamsPerCol)
+  const col2Teams = sortedTeams.slice(teamsPerCol)
 
-  sortedTeams.forEach((team, i) => {
-    const colIndex = Math.floor(i / teamsPerCol)
-    if (columns[colIndex]) columns[colIndex].push(team)
-  })
+  // Render both columns using a single autoTable with side-by-side data
+  const rosterRows: string[][] = []
+  const maxRows = Math.max(col1Teams.length, col2Teams.length)
 
-  let maxTableBottom = yPos
+  for (let i = 0; i < maxRows; i++) {
+    const team1 = col1Teams[i]
+    const team2 = col2Teams[i]
 
-  // Render columns
-  for (let c = 0; c < COLS; c++) {
-    let currentY = yPos
-    const xPos = MARGIN + (c * (COL_WIDTH + COL_GAP))
+    // Team name row
+    rosterRows.push([
+      team1 ? team1.name : '',
+      '',
+      '',  // gap
+      team2 ? team2.name : '',
+      ''
+    ])
 
-    for (const team of columns[c]) {
-      doc.setFontSize(10)
-      doc.setFont(FONT_SANS || 'helvetica', 'bold')
-      doc.text(team.name, xPos, currentY)
-      currentY += 5
-
-      const rosterData: string[][] = []
-      for (let d = 1; d <= 4; d++) {
-        const p = teamPlayers.get(team.id)?.get(d)
-        rosterData.push([d.toString(), p ? p.name : '—'])
-      }
-
-      // @ts-ignore
-      doc.autoTable({
-        startY: currentY,
-        body: rosterData,
-        margin: { left: xPos },
-        tableWidth: COL_WIDTH,
-        theme: 'grid',
-        styles: {
-          fontSize: 8,
-          cellPadding: 1,
-          font: FONT_SANS || 'helvetica',
-          lineWidth: 0.1,
-          valign: 'middle',
-          textColor: 0
-        },
-        columnStyles: {
-          0: { cellWidth: 8, halign: 'center', fontStyle: 'bold' },
-          1: { cellWidth: 'auto' }
-        }
-      })
-
-      // @ts-ignore
-      currentY = doc.lastAutoTable.finalY + 8
+    // Player rows
+    for (let d = 1; d <= maxBoards; d++) {
+      const p1 = team1 ? teamPlayers.get(team1.id)?.get(d) : undefined
+      const p2 = team2 ? teamPlayers.get(team2.id)?.get(d) : undefined
+      rosterRows.push([
+        team1 ? d.toString() : '',
+        team1 ? (p1 ? p1.name : '—') : '',
+        '',  // gap
+        team2 ? d.toString() : '',
+        team2 ? (p2 ? p2.name : '—') : ''
+      ])
     }
-    if (currentY > maxTableBottom) maxTableBottom = currentY
   }
+
+  autoTable(doc, {
+    startY: yPos,
+    body: rosterRows,
+    margin: { left: MARGIN, right: MARGIN },
+    theme: 'plain',
+    styles: {
+      fontSize: 8,
+      cellPadding: { top: 1, bottom: 1, left: 2, right: 2 },
+      font: FONT_SANS || 'helvetica',
+      textColor: 0,
+      lineWidth: 0
+    },
+    columnStyles: {
+      0: { cellWidth: 10, halign: 'center', fontStyle: 'bold' },
+      1: { cellWidth: COL_WIDTH - 10 },
+      2: { cellWidth: COL_GAP },  // gap column
+      3: { cellWidth: 10, halign: 'center', fontStyle: 'bold' },
+      4: { cellWidth: COL_WIDTH - 10 }
+    },
+    didParseCell: (data) => {
+      if (data.section === 'body') {
+        const rowsPerTeam = maxBoards + 1 // 1 name row + board rows
+        const innerRow = data.row.index % rowsPerTeam
+
+        // Team name rows - bold and span
+        if (innerRow === 0) {
+          data.cell.styles.fontStyle = 'bold'
+          data.cell.styles.fontSize = 9
+          // Left column team name spans both sub-columns
+          if (data.column.index === 0) {
+            data.cell.colSpan = 2
+          }
+          // Right column team name spans both sub-columns
+          if (data.column.index === 3) {
+            data.cell.colSpan = 2
+          }
+          // Hide merged cells
+          if (data.column.index === 1 || data.column.index === 4) {
+            data.cell.text = ['']
+          }
+        }
+
+        // Gap column always invisible
+        if (data.column.index === 2) {
+          data.cell.text = ['']
+        }
+      }
+    },
+    didDrawCell: (data) => {
+      if (data.section === 'body' && data.column.index !== 2) {
+        const rowsPerTeam = maxBoards + 1
+        const innerRow = data.row.index % rowsPerTeam
+
+        // Draw borders for player rows (not team name, not gap)
+        if (innerRow > 0) {
+          const isLeftCol = data.column.index <= 1
+          const isRightCol = data.column.index >= 3
+
+          if (isLeftCol || isRightCol) {
+            doc.setDrawColor(180, 180, 180)
+            doc.setLineWidth(0.1)
+            // Draw cell border
+            doc.rect(data.cell.x, data.cell.y, data.cell.width, data.cell.height)
+          }
+        }
+      }
+    }
+  })
 
   doc.addPage()
 
-  // 2. ROUND SHEETS
+  // 2. ROUND SHEETS - Home/Away team layout
   const teamMap = new Map(teams.map(t => [t.id, t]))
   const sortedRounds = [...rounds].sort((a, b) => a.roundNumber - b.roundNumber)
 
@@ -904,7 +1033,7 @@ export async function generateTournamentProtocols(
     // Round Header: BOLD
     doc.setFontSize(14)
     doc.setFont(FONT_SANS || 'helvetica', 'bold')
-    doc.text(`${ru.round.round} ${round.roundNumber}`, MARGIN, yPos)
+    doc.text(`${t_pdf.round.round} ${round.roundNumber}`, MARGIN, yPos)
     yPos += 10
 
     for (const match of round.matches) {
@@ -918,7 +1047,7 @@ export async function generateTournamentProtocols(
         }
         doc.setFontSize(10)
         doc.setFont(FONT_SANS || 'helvetica', 'bold')
-        doc.text(`${homeTeam?.code || homeTeam?.name} - ${ru.match.bye}`, MARGIN, yPos)
+        doc.text(`${homeTeam?.code || homeTeam?.name} - ${t_pdf.match.bye}`, MARGIN, yPos)
         yPos += 10
         continue
       }
@@ -949,33 +1078,48 @@ export async function generateTournamentProtocols(
       doc.text(awayText, MARGIN + w1 + w2, yPos)
       const w3 = doc.getTextWidth(awayText)
 
-      // 4. "    Score: " (Normal)
+      // 4. "    Счёт: " (Normal)
       doc.setFont(FONT_SANS || 'helvetica', 'normal')
-      const scoreLabel = `    ${ru.match.score}: `
+      const scoreLabel = `    ${t_pdf.match.score}: `
       doc.text(scoreLabel, MARGIN + w1 + w2 + w3, yPos)
       const w4 = doc.getTextWidth(scoreLabel)
 
-      // 5. "__ vs __" (Bold)
+      // 5. "___________" (Bold)
       doc.setFont(FONT_SANS || 'helvetica', 'bold')
-      doc.text('__ vs __', MARGIN + w1 + w2 + w3 + w4, yPos)
+      doc.text('___________', MARGIN + w1 + w2 + w3 + w4, yPos)
 
       yPos += 5
 
+      // Build games data: Home team player (left) vs Away team player (right)
+      // Show color indicator (бел./чёр.) for each player
       const gamesData = match.games.map(game => {
         const whitePlayer = playerMap.get(game.whitePlayerId)
         const blackPlayer = playerMap.get(game.blackPlayerId)
 
-        // Get team short names (first letter)
-        const whiteTeam = whitePlayer ? teamMap.get(whitePlayer.teamId) : null
-        const blackTeam = blackPlayer ? teamMap.get(blackPlayer.teamId) : null
+        // Determine which player belongs to home team and which to away team
+        let homePlayer: typeof whitePlayer = undefined
+        let awayPlayer: typeof whitePlayer = undefined
+        let homeColor = ''
+        let awayColor = ''
 
-        const whiteShort = (whiteTeam?.code || whiteTeam?.name || '').charAt(0).toUpperCase()
-        const blackShort = (blackTeam?.code || blackTeam?.name || '').charAt(0).toUpperCase()
+        if (whitePlayer && whitePlayer.teamId === match.homeTeamId) {
+          // Home team plays white, away team plays black
+          homePlayer = whitePlayer
+          awayPlayer = blackPlayer
+          homeColor = 'бел.'
+          awayColor = 'чёр.'
+        } else {
+          // Home team plays black, away team plays white
+          homePlayer = blackPlayer
+          awayPlayer = whitePlayer
+          homeColor = 'чёр.'
+          awayColor = 'бел.'
+        }
 
         return [
           game.deskNumber.toString(),
-          whitePlayer ? `${whitePlayer.name} (${whiteShort})` : '—',
-          blackPlayer ? `${blackPlayer.name} (${blackShort})` : '—',
+          homePlayer ? `${homePlayer.name} (${homeColor})` : '—',
+          awayPlayer ? `${awayPlayer.name} (${awayColor})` : '—',
           '', '', '', ''
         ]
       })
@@ -984,12 +1128,12 @@ export async function generateTournamentProtocols(
       doc.autoTable({
         startY: yPos,
         head: [[
-          ru.game.desk,
-          ru.game.whiteA,
-          ru.game.blackB,
-          ru.game.result,
+          t_pdf.game.desk,
+          homeTeam?.code || homeTeam?.name || 'Хозяева',
+          awayTeam?.code || awayTeam?.name || 'Гости',
+          t_pdf.game.result,
           '1', '2',
-          ru.game.playerSignature
+          t_pdf.game.playerSignature
         ]],
         body: gamesData,
         margin: { left: MARGIN, right: MARGIN },
@@ -1016,8 +1160,8 @@ export async function generateTournamentProtocols(
         },
         columnStyles: {
           0: { cellWidth: 15, halign: 'center', fontStyle: 'bold' }, // Desk: 15mm
-          1: { cellWidth: 47, halign: 'left' }, // White: 47mm
-          2: { cellWidth: 47, halign: 'left' }, // Black: 47mm
+          1: { cellWidth: 47, halign: 'left' }, // Home team: 47mm
+          2: { cellWidth: 47, halign: 'left' }, // Away team: 47mm
           3: { cellWidth: 25, halign: 'center' }, // Result: 25mm
           4: { cellWidth: 10, halign: 'center' }, // 1: 10mm
           5: { cellWidth: 10, halign: 'center' }, // 2: 10mm
