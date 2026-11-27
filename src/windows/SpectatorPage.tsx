@@ -35,6 +35,7 @@ export default function SpectatorPage() {
   const [roster, setRoster] = useState<PublicSpectatorRosterResult | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [dbError, setDbError] = useState<string | null>(null)
+  const [dbErrorDetail, setDbErrorDetail] = useState<string | null>(null)
   const [preferredLanOrigin, setPreferredLanOrigin] = useState<string | null>(null)
   const [showPlayerQr, setShowPlayerQr] = useState(false)
 
@@ -82,9 +83,19 @@ export default function SpectatorPage() {
       if (res.found && res.tournament) {
         setRoster(res.tournament)
         setDbError(null)
+        setDbErrorDetail(null)
       } else {
         if (firstFetch) setRoster(null)
-        setDbError(res.databaseConfigured === false ? 'db_unconfigured' : 'not_found')
+        if (res.databaseConfigured === false) {
+          setDbError('db_unconfigured')
+          setDbErrorDetail(res.error || null)
+        } else if (res.upstreamError) {
+          setDbError('backend_error')
+          setDbErrorDetail(res.error || null)
+        } else {
+          setDbError('not_found')
+          setDbErrorDetail(null)
+        }
       }
       firstFetch = false
       setIsLoading(false)
@@ -176,14 +187,20 @@ export default function SpectatorPage() {
         }}
         data-testid="spectator-empty-state"
       >
-        {dbError === 'db_unconfigured' ? (
+        {dbError === 'db_unconfigured' || dbError === 'backend_error' ? (
           <AlertTriangle size={42} style={{ color: 'var(--error)', marginBottom: '12px' }} />
         ) : (
           <Trophy size={42} style={{ color: 'var(--text-tertiary)', marginBottom: '12px' }} />
         )}
-        <h1 style={{ fontSize: '20px', fontWeight: 700, margin: 0 }}>{t.v3.spectator.noTournament}</h1>
+        <h1 style={{ fontSize: '20px', fontWeight: 700, margin: 0 }}>
+          {dbError === 'backend_error' ? t.v3.spectator.backendError : t.v3.spectator.noTournament}
+        </h1>
         <p style={{ color: 'var(--text-secondary)', marginTop: '8px', maxWidth: '460px', fontSize: '14px' }}>
-          {dbError === 'db_unconfigured' ? t.v3.liveHall.dbNotConfiguredWarning : t.v3.spectator.noTournamentDesc}
+          {dbError === 'db_unconfigured'
+            ? t.v3.liveHall.dbNotConfiguredWarning
+            : dbError === 'backend_error'
+              ? dbErrorDetail || t.v3.spectator.backendError
+              : t.v3.spectator.noTournamentDesc}
         </p>
       </div>
     )

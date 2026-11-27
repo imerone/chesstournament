@@ -245,6 +245,7 @@ interface WorkspaceStore extends WorkspaceState {
   getWorkspacePlayers: (tournamentId: string) => Player[]
   getWorkspaceParticipants: (tournamentId: string) => Participant[]
   isInTournamentContext: () => boolean
+  syncAllPublicTournaments: (options?: { force?: boolean }) => Promise<{ synced: number; failed: number; errors: string[] }>
 }
 
 // ============================================================================
@@ -1258,6 +1259,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem('curius-active-workspace', tournamentId)
     }
+    schedulePublicDatabaseSync()
   },
 
   exitWorkspace: () => {
@@ -2403,6 +2405,10 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   isInTournamentContext: () => {
     return get().activeWorkspaceId !== null
   },
+
+  syncAllPublicTournaments: async (options) => {
+    return syncWorkspacesToPublicDb(Boolean(options?.force))
+  },
 }))
 
 // ============================================================================
@@ -2410,16 +2416,30 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 // ============================================================================
 
 let publicSyncTimer: ReturnType<typeof setTimeout> | null = null
+const lastSyncedRosterJsonByCode = new Map<string, string>()
 
-function schedulePublicDatabaseSync() {
-  if (typeof window === 'undefined' || typeof fetch !== 'function') return
-  if (publicSyncTimer) clearTimeout(publicSyncTimer)
-  publicSyncTimer = setTimeout(() => {
-    const st = useWorkspaceStore.getState()
-    const targets = st.workspaces.filter(
-      (ws) => ws.tournament.id === st.activeWorkspaceId || ws.isActive
-    )
-    for (const ws of targets) {
+async function syncWorkspacesToPublicDb(force = false): Promise<{
+  synced: number
+  failed: number
+  errors: string[]
+}> {
+  if (typeof fetch !== 'function') {
+    return { synced: 0, failed: 0, errors: [] }
+  }
+  const st = useWorkspaceStore.getState()
+  let synced = 0
+  let failed = 0
+  const errors: string[] = []
+
+  // Prioritize active workspace first, then sync every existing workspace non-destructively
+  const ordered = [...st.workspaces].sort((a, b) => {
+    const aActive = a.tournament.id === st.activeWorkspaceId ? 0 : 1
+    const bActive = b.tournament.id === st.activeWorkspaceId ? 0 : 1
+    return aActive - bActive
+  })
+
+  await Promise.all(
+    ordered.map(async (ws) => {
       const ids = new Set(ws.tournament.participantIds || [])
       const tIds = new Set(ws.tournament.teamIds || [])
       const roster = buildPublicSpectatorRoster(
@@ -2428,8 +2448,30 @@ function schedulePublicDatabaseSync() {
         st.globalTeams.filter((tm) => tIds.has(tm.id)),
         st.globalPlayers.filter((pl) => tIds.has(pl.teamId))
       )
-      void publishPublicTournament(roster)
-    }
+      const fingerprint = JSON.stringify(roster)
+      if (!force && lastSyncedRosterJsonByCode.get(roster.tournamentCode) === fingerprint) {
+        return
+      }
+      const res = await publishPublicTournament(roster)
+      if (res.ok) {
+        lastSyncedRosterJsonByCode.set(roster.tournamentCode, fingerprint)
+        synced++
+      } else {
+        lastSyncedRosterJsonByCode.delete(roster.tournamentCode)
+        failed++
+        if (res.error) errors.push(`${roster.tournamentCode}: ${res.error}`)
+      }
+    })
+  )
+
+  return { synced, failed, errors }
+}
+
+function schedulePublicDatabaseSync() {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return
+  if (publicSyncTimer) clearTimeout(publicSyncTimer)
+  publicSyncTimer = setTimeout(() => {
+    void syncWorkspacesToPublicDb(false)
   }, 150)
 }
 

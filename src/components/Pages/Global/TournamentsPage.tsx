@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Calendar, Download, Edit2, MapPin, Play, Plus, Trash2, Trophy, Upload } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from '../../../i18n'
@@ -15,10 +15,17 @@ export default function TournamentsPage() {
   useWorkspaceStore((state) => state.globalTeams)
   const enterWorkspace = useWorkspaceStore((state) => state.enterWorkspace)
   const closeWorkspace = useWorkspaceStore((state) => state.closeWorkspace)
+  const syncAllPublicTournaments = useWorkspaceStore((state) => state.syncAllPublicTournaments)
   const getWorkspaceTeams = useWorkspaceStore((state) => state.getWorkspaceTeams)
   const getWorkspaceParticipants = useWorkspaceStore((state) => state.getWorkspaceParticipants)
   const exportWorkspaceJson = useWorkspaceStore((state) => state.exportWorkspaceJson)
   const importWorkspaceJson = useWorkspaceStore((state) => state.importWorkspaceJson)
+
+  useEffect(() => {
+    if (workspaces.length > 0) {
+      void syncAllPublicTournaments()
+    }
+  }, [workspaces.length, syncAllPublicTournaments])
 
   const [wizardOpen, setWizardOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)

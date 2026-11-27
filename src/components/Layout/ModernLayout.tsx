@@ -65,14 +65,19 @@ export default function ModernLayout() {
   const globalPlayers = useWorkspaceStore((state) => state.globalPlayers)
 
   // Publish sanitized public snapshot to shared database automatically when inside an active tournament
+  const lastLayoutSyncKeyRef = useState<{ current: string }>(() => ({ current: '' }))[0]
   useEffect(() => {
     if (!activeTournament) return
+    const roster = buildPublicSpectatorRoster(activeTournament, globalParticipants, globalTeams, globalPlayers)
+    const key = JSON.stringify(roster)
+    if (lastLayoutSyncKeyRef.current === key) return
     const timer = window.setTimeout(() => {
-      const roster = buildPublicSpectatorRoster(activeTournament, globalParticipants, globalTeams, globalPlayers)
-      void publishPublicTournament(roster)
-    }, 250)
+      void publishPublicTournament(roster).then((res) => {
+        if (res.ok) lastLayoutSyncKeyRef.current = key
+      })
+    }, 200)
     return () => window.clearTimeout(timer)
-  }, [activeTournament, globalParticipants, globalTeams, globalPlayers])
+  }, [activeTournament, globalParticipants, globalTeams, globalPlayers, lastLayoutSyncKeyRef])
 
   const sidebarCollapsed = useWorkspaceStore((state) => state.sidebarCollapsed)
   const toggleSidebar = useWorkspaceStore((state) => state.toggleSidebar)

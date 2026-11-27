@@ -7,18 +7,22 @@ import { PNG } from 'pngjs'
 import {
   buildPublicSpectatorRoster,
   buildSpectatorUrl,
+  fetchPublicTournamentByCode,
   isLocalhostOrigin,
   parseSpectatorRouteParams,
+  publishPublicTournament,
   resolvePublicSpectatorOrigin,
 } from '../spectatorDisplay'
 import { ensureWorkspacePublicCodes, isValidPublicCode } from '../publicIds'
 import {
   getDbProviderStatus,
   getPublicTournamentFromDb,
+  probePublicDbConnection,
   readPublicTournamentFromDb,
   sanitizePublicTournamentPayload,
   savePublicTournamentToDb,
 } from '../../../api/_lib/publicDb'
+import { useWorkspaceStore } from '../../stores/workspaceStore'
 import type { Participant, Tournament } from '../../types'
 
 /**
@@ -413,6 +417,147 @@ describe('QR Code Production Scannability (Short URLs + Public Codes + Shared DB
       expect(netErr.error).not.toContain(secretKey)
       expect(netErr.error).not.toContain('myproj.supabase.co')
       expect(netErr.error).not.toContain('supersecretpayload')
+    })
+
+    it('supports modern sb_secret_ keys without Authorization Bearer header and probes table readiness', async () => {
+      clearDbEnv()
+      process.env.VERCEL = '1'
+      const opaqueKey = 'sb_secret_TestOpaqueKey1234567890'
+      // Even if user pasted /rest/v1 suffix, normalize cleanly
+      process.env.SUPABASE_URL = 'https://newproj.supabase.co/rest/v1/'
+      process.env.SUPABASE_SERVICE_ROLE_KEY = opaqueKey
+
+      const fetchMock = vi.fn()
+      vi.stubGlobal('fetch', fetchMock)
+
+      fetchMock.mockResolvedValueOnce(new Response('', { status: 201 }))
+      const writeRes = await savePublicTournamentToDb('MOD123', {
+        tournamentCode: 'MOD123',
+        tournamentName: 'Modern Key Open',
+        players: [],
+      })
+      expect(writeRes.ok).toBe(true)
+      const [postUrl, postInit] = fetchMock.mock.calls[0] as [string, RequestInit]
+      expect(postUrl).toBe('https://newproj.supabase.co/rest/v1/curius_public_tournaments?on_conflict=public_code')
+      const reqHeaders = postInit.headers as Record<string, string>
+      expect(reqHeaders.apikey).toBe(opaqueKey)
+      expect(reqHeaders.Authorization).toBeUndefined()
+
+      // Health probe check verifies read access and redacts opaque key on error
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }))
+      const probeOk = await probePublicDbConnection()
+      expect(probeOk.reachable).toBe(true)
+      expect(probeOk.provider).toBe('supabase')
+
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ message: `bad key ${opaqueKey}` }), { status: 401 }))
+      const probeErr = await probePublicDbConnection()
+      expect(probeErr.reachable).toBe(false)
+      expect(probeErr.error).not.toContain(opaqueKey)
+      expect(probeErr.error).toContain('401')
+    })
+
+    it('synchronizes client rosters via /api/public/sync, preserves existing workspace data, and surfaces HTTP/network errors', async () => {
+      const fetchMock = vi.fn()
+      vi.stubGlobal('fetch', fetchMock)
+
+      const sampleRoster = buildPublicSpectatorRoster(
+        {
+          id: 'tid-sync-1',
+          publicCode: 'SYN999',
+          name: 'Sync Check Cup',
+          date: '2026-06-01',
+          tournamentType: 'individual',
+          format: 'swiss',
+          status: 'running',
+          participantIds: [],
+          teamIds: [],
+          rounds: [],
+          createdAt: '2026-06-01T00:00:00Z',
+          updatedAt: '2026-06-01T00:00:00Z',
+        } as unknown as Tournament,
+        [],
+        [],
+        []
+      )
+
+      // 1) Successful /api/public/sync response
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, provider: 'supabase', updatedAt: '2026-06-01T12:00:00Z' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      const okSync = await publishPublicTournament(sampleRoster)
+      expect(okSync.ok).toBe(true)
+      expect(okSync.provider).toBe('supabase')
+
+      // 2) Upstream failure preserves error & upstreamError flag
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: false, provider: 'supabase', error: 'Supabase error HTTP 502' }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      const errSync = await publishPublicTournament(sampleRoster)
+      expect(errSync.ok).toBe(false)
+      expect(errSync.upstreamError).toBe(true)
+      expect(errSync.error).toContain('502')
+
+      // 3) Spectator fetch distinguishes backend 502 vs genuine 404
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: false, error: 'Database lookup failed' }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      const specErr = await fetchPublicTournamentByCode('SYN999')
+      expect(specErr.found).toBe(false)
+      expect(specErr.upstreamError).toBe(true)
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: false, error: 'Tournament not found' }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      const specMissing = await fetchPublicTournamentByCode('SYN999')
+      expect(specMissing.found).toBe(false)
+      expect(specMissing.upstreamError).toBeUndefined()
+
+      // 4) Store syncAllPublicTournaments syncs existing inactive+active workspaces non-destructively
+      const prevWorkspaces = useWorkspaceStore.getState().workspaces
+      useWorkspaceStore.setState({
+        workspaces: [
+          {
+            isActive: false,
+            tournament: {
+              id: 'existing-uuid-preserve',
+              publicCode: 'EXS456',
+              name: 'Pre-Existing Inactive Cup',
+              date: '2026-01-15',
+              tournamentType: 'individual',
+              format: 'swiss',
+              status: 'running',
+              participantIds: [],
+              teamIds: [],
+              rounds: [],
+              createdAt: '2026-01-01T00:00:00Z',
+              updatedAt: '2026-01-15T00:00:00Z',
+            } as unknown as Tournament,
+          },
+        ],
+      })
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, provider: 'supabase', updatedAt: '2026-06-01T12:05:00Z' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      const bulkRes = await useWorkspaceStore.getState().syncAllPublicTournaments({ force: true })
+      expect(bulkRes.synced).toBe(1)
+      expect(bulkRes.failed).toBe(0)
+      expect(useWorkspaceStore.getState().workspaces[0].tournament.id).toBe('existing-uuid-preserve')
+      useWorkspaceStore.setState({ workspaces: prevWorkspaces })
     })
   })
 })

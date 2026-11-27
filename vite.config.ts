@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
 import {
   getDbProviderStatus,
+  probePublicDbConnection,
   readPublicTournamentFromDb,
   savePublicTournamentToDb,
 } from './api/_lib/publicDb'
@@ -131,11 +132,23 @@ function curiusPublicApiPlugin(): Plugin {
       }
 
       if (pathname === '/api/public/health' && req.method === 'GET') {
-        return sendJson(res, 200, {
-          ok: true,
-          relay: true,
-          ...getDbProviderStatus(),
-        })
+        const wantProbe = parsedUrl.searchParams.get('probe') === '1' || parsedUrl.searchParams.get('probe') === 'true'
+        if (!wantProbe) {
+          return sendJson(res, 200, {
+            ok: true,
+            relay: true,
+            ...getDbProviderStatus(),
+          })
+        }
+        void (async () => {
+          const probe = await probePublicDbConnection()
+          return sendJson(res, probe.reachable ? 200 : probe.databaseConfigured ? 502 : 200, {
+            ok: probe.reachable,
+            relay: true,
+            ...probe,
+          })
+        })()
+        return
       }
 
       if (pathname === '/api/public/sync' && req.method === 'POST') {

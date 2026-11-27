@@ -48,10 +48,33 @@ function getRedisEnv(): { url: string; token: string } | null {
 }
 
 function getSupabaseEnv(): { url: string; key: string } | null {
-  const url = (process.env.SUPABASE_URL || '').trim()
+  const url = (process.env.SUPABASE_URL || '')
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '')
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
-  if (url && key) return { url: url.replace(/\/$/, ''), key }
+  if (url && key) return { url, key }
   return null
+}
+
+function isJwtToken(key: string): boolean {
+  return /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(key.trim())
+}
+
+/**
+ * Builds Supabase PostgREST headers supporting BOTH legacy service_role JWTs (`eyJ...`)
+ * and modern opaque Supabase secret keys (`sb_secret_...`).
+ * Modern `sb_secret_...` keys fail with HTTP 401 if placed in `Authorization: Bearer`.
+ */
+function buildSupabaseHeaders(key: string, extra: Record<string, string> = {}): Record<string, string> {
+  const headers: Record<string, string> = {
+    apikey: key,
+    ...extra,
+  }
+  if (isJwtToken(key)) {
+    headers.Authorization = `Bearer ${key}`
+  }
+  return headers
 }
 
 function getPostgresUrl(): string | null {
@@ -84,6 +107,7 @@ function redactSecretText(raw: string, secrets: string[] = []): string {
   out = out
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
     .replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9._-]*/g, '[redacted-jwt]')
+    .replace(/sb_(?:secret|publishable)_[A-Za-z0-9._-]+/gi, '[redacted-sb-key]')
     .replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, '[redacted-dsn]')
     .replace(/https?:\/\/[a-z0-9-]+\.supabase\.co\b/gi, '[supabase-host]')
     .trim()
@@ -280,12 +304,10 @@ export async function savePublicTournamentToDb(
     try {
       const res = await fetch(`${url}/rest/v1/curius_public_tournaments?on_conflict=public_code`, {
         method: 'POST',
-        headers: {
-          apikey: key,
-          Authorization: `Bearer ${key}`,
+        headers: buildSupabaseHeaders(key, {
           'Content-Type': 'application/json',
           Prefer: 'resolution=merge-duplicates,return=minimal',
-        },
+        }),
         body: JSON.stringify({
           public_code: code,
           payload: sanitized,
@@ -400,11 +422,9 @@ export async function readPublicTournamentFromDb(codeRaw: string): Promise<Publi
       const res = await fetch(
         `${url}/rest/v1/curius_public_tournaments?public_code=eq.${encodeURIComponent(code)}&select=payload,updated_at&limit=1`,
         {
-          headers: {
-            apikey: key,
-            Authorization: `Bearer ${key}`,
+          headers: buildSupabaseHeaders(key, {
             Accept: 'application/json',
-          },
+          }),
           cache: 'no-store',
         }
       )
@@ -482,4 +502,80 @@ export async function readPublicTournamentFromDb(codeRaw: string): Promise<Publi
 export async function getPublicTournamentFromDb(codeRaw: string): Promise<PublicDbEntry | null> {
   const result = await readPublicTournamentFromDb(codeRaw)
   return result.entry
+}
+
+/**
+ * Performs a non-destructive read check against the configured database/table
+ * so `/api/public/health?probe=1` can detect auth, RLS, or missing-table errors.
+ */
+export async function probePublicDbConnection(): Promise<{
+  provider: DbProviderKind
+  databaseConfigured: boolean
+  reachable: boolean
+  error?: string
+}> {
+  const status = getDbProviderStatus()
+  if (!status.databaseConfigured) {
+    return { ...status, reachable: false, error: 'Shared database is not configured.' }
+  }
+
+  if (status.provider === 'supabase') {
+    const { url, key } = getSupabaseEnv()!
+    try {
+      const res = await fetch(`${url}/rest/v1/curius_public_tournaments?select=public_code&limit=1`, {
+        headers: buildSupabaseHeaders(key, { Accept: 'application/json' }),
+        cache: 'no-store',
+      })
+      if (!res.ok) {
+        return {
+          ...status,
+          reachable: false,
+          error: await formatSupabaseHttpError(res, [url, key]),
+        }
+      }
+      return { ...status, reachable: true }
+    } catch (err) {
+      return {
+        ...status,
+        reachable: false,
+        error: redactSecretText(err instanceof Error ? err.message : 'Supabase probe failed', [url, key]),
+      }
+    }
+  }
+
+  if (status.provider === 'postgres') {
+    const pgUrl = getPostgresUrl()!
+    try {
+      const sql = neon(pgUrl)
+      await ensurePgTable(sql)
+      await sql`SELECT public_code FROM curius_public_tournaments LIMIT 1`
+      return { ...status, reachable: true }
+    } catch (err) {
+      return {
+        ...status,
+        reachable: false,
+        error: redactSecretText(err instanceof Error ? err.message : 'Postgres probe failed', [pgUrl]),
+      }
+    }
+  }
+
+  if (status.provider === 'upstash-redis') {
+    const { url, token } = getRedisEnv()!
+    try {
+      const res = await fetch(`${url}/ping`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      })
+      if (!res.ok) return { ...status, reachable: false, error: `Redis error HTTP ${res.status}` }
+      return { ...status, reachable: true }
+    } catch (err) {
+      return {
+        ...status,
+        reachable: false,
+        error: redactSecretText(err instanceof Error ? err.message : 'Redis probe failed', [url, token]),
+      }
+    }
+  }
+
+  return { ...status, reachable: true }
 }

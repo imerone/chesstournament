@@ -558,13 +558,13 @@ export async function fetchPublicRelayInfo(): Promise<PublicRelayInfo | null> {
   }
 }
 
-export async function fetchPublicDbHealth(): Promise<PublicDbHealthStatus | null> {
+export async function fetchPublicDbHealth(probe = false): Promise<(PublicDbHealthStatus & { reachable?: boolean; error?: string }) | null> {
   if (typeof fetch === 'undefined') return null
   try {
-    const res = await fetch('/api/public/health', { cache: 'no-store' })
+    const res = await fetch(probe ? '/api/public/health?probe=1' : '/api/public/health', { cache: 'no-store' })
     const ct = res.headers.get('content-type') || ''
-    if (!res.ok || !ct.includes('application/json')) return null
-    return (await res.json()) as PublicDbHealthStatus
+    if (!ct.includes('application/json')) return null
+    return (await res.json()) as PublicDbHealthStatus & { reachable?: boolean; error?: string }
   } catch {
     return null
   }
@@ -572,7 +572,7 @@ export async function fetchPublicDbHealth(): Promise<PublicDbHealthStatus | null
 
 export async function publishPublicTournament(
   roster: PublicSpectatorRosterResult
-): Promise<{ ok: boolean; provider?: string; updatedAt?: string; error?: string }> {
+): Promise<{ ok: boolean; provider?: string; updatedAt?: string; upstreamError?: boolean; error?: string }> {
   if (typeof fetch === 'undefined' || !roster?.tournamentCode) {
     return { ok: false, error: 'Unavailable' }
   }
@@ -587,7 +587,9 @@ export async function publishPublicTournament(
     })
     const ct = res.headers.get('content-type') || ''
     if (!ct.includes('application/json')) {
-      return { ok: false, error: `HTTP ${res.status}` }
+      const text = await res.text().catch(() => '')
+      const preview = text ? `: ${text.replace(/\s+/g, ' ').slice(0, 120)}` : ''
+      return { ok: false, upstreamError: res.status >= 500, error: `HTTP ${res.status}${preview}` }
     }
     const data = (await res.json()) as {
       ok?: boolean
@@ -596,7 +598,12 @@ export async function publishPublicTournament(
       error?: string
     }
     if (!res.ok || !data?.ok) {
-      return { ok: false, provider: data?.provider, error: data?.error || `HTTP ${res.status}` }
+      return {
+        ok: false,
+        provider: data?.provider,
+        upstreamError: res.status >= 500 && res.status !== 503,
+        error: data?.error || `HTTP ${res.status}`,
+      }
     }
     return { ok: true, provider: data.provider, updatedAt: data.updatedAt }
   } catch (err) {
@@ -611,6 +618,7 @@ export async function fetchPublicTournamentByCode(
   ok: boolean
   found: boolean
   databaseConfigured: boolean
+  upstreamError?: boolean
   updatedAt?: string
   tournament?: PublicSpectatorRosterResult
   error?: string
@@ -640,6 +648,15 @@ export async function fetchPublicTournamentByCode(
     if (res.status === 503) {
       return { ok: false, found: false, databaseConfigured: false, error: data?.error || 'DB unconfigured' }
     }
+    if (res.status >= 500) {
+      return {
+        ok: false,
+        found: false,
+        databaseConfigured: true,
+        upstreamError: true,
+        error: data?.error || `HTTP ${res.status}`,
+      }
+    }
     if (res.status === 404 || !data?.ok || !data?.tournament) {
       return { ok: false, found: false, databaseConfigured: true, error: data?.error || 'Tournament not found' }
     }
@@ -655,6 +672,7 @@ export async function fetchPublicTournamentByCode(
       ok: false,
       found: false,
       databaseConfigured: true,
+      upstreamError: true,
       error: err instanceof Error ? err.message : 'Network error',
     }
   }
