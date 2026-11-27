@@ -1,8 +1,9 @@
 import { useState, useMemo } from 'react'
-import { Plus, Edit2, Trash2, Users, Search, Shield, UserPlus, ChevronDown, Hash } from 'lucide-react'
-import { getCurrentTranslations } from '../../../i18n'
+import { Plus, Edit2, Trash2, Users, Search, Shield, UserPlus, ChevronDown, Hash, ClipboardPaste, Eye, Trophy, Layers, X, CheckCircle2 } from 'lucide-react'
+import { useTranslation } from '../../../i18n'
 import { useWorkspaceStore } from '../../../stores/workspaceStore'
-import type { TeamInput } from '../../../types'
+import type { Team, TeamInput } from '../../../types'
+import BulkAddTeamsModal from './BulkAddTeamsModal'
 
 // ============================================================================
 // HELPER: Team color based on name hash
@@ -27,14 +28,19 @@ function getTeamColor(index: number) {
 // ============================================================================
 
 export default function GlobalTeamsPage() {
-  const t = getCurrentTranslations()
+  const { t } = useTranslation()
   const globalTeams = useWorkspaceStore((state) => state.globalTeams)
   const globalPlayers = useWorkspaceStore((state) => state.globalPlayers)
+  const workspaces = useWorkspaceStore((state) => state.workspaces)
   const addTeam = useWorkspaceStore((state) => state.addTeam)
   const updateTeam = useWorkspaceStore((state) => state.updateTeam)
   const deleteTeam = useWorkspaceStore((state) => state.deleteTeam)
 
   const [showModal, setShowModal] = useState(false)
+  const [showBulkModal, setShowBulkModal] = useState(false)
+  const [bulkNotice, setBulkNotice] = useState<string | null>(null)
+  const [detailTeam, setDetailTeam] = useState<Team | null>(null)
+  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
@@ -139,11 +145,29 @@ export default function GlobalTeamsPage() {
           </h2>
           <p className="text-secondary" style={{ fontSize: '15px' }}>{t.team.subtitle}</p>
         </div>
-        <button className="btn btn-primary btn-lg shadow-brand" onClick={() => openModal()}>
-          <Plus size={20} />
-          {t.team.add}
-        </button>
+        <div className="flex gap-sm flex-wrap">
+          <button
+            type="button"
+            className="btn btn-secondary btn-lg"
+            onClick={() => setShowBulkModal(true)}
+            data-testid="open-bulk-add-teams-btn"
+          >
+            <ClipboardPaste size={18} />
+            {t.v3.bulk.bulkAddTeams}
+          </button>
+          <button className="btn btn-primary btn-lg shadow-brand" onClick={() => openModal()} data-testid="add-team-single-btn">
+            <Plus size={20} />
+            {t.team.add}
+          </button>
+        </div>
       </div>
+
+      {bulkNotice && (
+        <div className="card mb-md" style={{ padding: '12px 16px', borderLeft: '4px solid var(--success)', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--success)' }}>
+          <CheckCircle2 size={16} />
+          <span className="text-sm font-semibold">{bulkNotice}</span>
+        </div>
+      )}
 
       {/* Stats Bar */}
       <div style={{
@@ -326,12 +350,52 @@ export default function GlobalTeamsPage() {
             pointerEvents: 'none',
           }} />
         </div>
+        <div style={{
+          display: 'flex',
+          border: '1.5px solid var(--border-color)',
+          borderRadius: '10px',
+          overflow: 'hidden',
+        }}>
+          <button
+            type="button"
+            onClick={() => setViewMode('cards')}
+            style={{
+              padding: '8px 14px',
+              fontSize: '13px',
+              fontWeight: '600',
+              border: 'none',
+              cursor: 'pointer',
+              background: viewMode === 'cards' ? 'var(--brand-violet)' : 'var(--bg-surface)',
+              color: viewMode === 'cards' ? 'white' : 'var(--text-secondary)',
+            }}
+          >
+            <Users size={14} style={{ display: 'inline', verticalAlign: 'text-top', marginRight: '4px' }} />
+            {t.v3.bulk.cardView}
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('table')}
+            style={{
+              padding: '8px 14px',
+              fontSize: '13px',
+              fontWeight: '600',
+              border: 'none',
+              cursor: 'pointer',
+              background: viewMode === 'table' ? 'var(--brand-violet)' : 'var(--bg-surface)',
+              color: viewMode === 'table' ? 'white' : 'var(--text-secondary)',
+            }}
+          >
+            <Layers size={14} style={{ display: 'inline', verticalAlign: 'text-top', marginRight: '4px' }} />
+            {t.v3.bulk.tableView}
+          </button>
+        </div>
+
         <div className="text-xs text-tertiary font-semibold" style={{ marginLeft: '4px' }}>
           {t.common.showing} {filteredTeams.length} {t.common.of} {globalTeams.length}
         </div>
       </div>
 
-      {/* Teams Grid */}
+      {/* Teams Grid or Table */}
       {filteredTeams.length === 0 ? (
         <div style={{
           padding: '80px 20px',
@@ -364,6 +428,59 @@ export default function GlobalTeamsPage() {
               {t.team.add}
             </button>
           )}
+        </div>
+      ) : viewMode === 'table' ? (
+        <div className="card overflow-x-auto" style={{ padding: 0 }}>
+          <table className="table w-full" data-testid="teams-data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>{t.team.name}</th>
+                <th>{t.v3.bulk.teamCode}</th>
+                <th>{t.common.players}</th>
+                <th>{t.v3.bulk.tournamentHistory}</th>
+                <th style={{ textAlign: 'right' }}>{t.v3.common.actions}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredTeams.map((team, idx) => {
+                const roster = globalPlayers.filter((p) => p.teamId === team.id)
+                const tourCount = workspaces.filter((ws) => ws.tournament.teamIds.includes(team.id)).length
+                return (
+                  <tr key={team.id}>
+                    <td>{idx + 1}</td>
+                    <td className="font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setDetailTeam(team)}
+                        style={{ background: 'none', border: 'none', padding: 0, font: 'inherit', color: 'var(--text-primary)', cursor: 'pointer' }}
+                      >
+                        {team.name}
+                      </button>
+                    </td>
+                    <td>
+                      <span className="badge badge-info" style={{ fontFamily: 'var(--font-mono)' }}>{team.code}</span>
+                    </td>
+                    <td>{roster.length}</td>
+                    <td>{tourCount}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <div className="flex justify-end gap-xs">
+                        <button className="btn btn-icon btn-ghost btn-sm" onClick={() => setDetailTeam(team)} title={t.v3.bulk.viewDetails}>
+                          <Eye size={14} />
+                        </button>
+                        <button className="btn btn-icon btn-ghost btn-sm" onClick={() => openModal(team.id)} title={t.actions.edit}>
+                          <Edit2 size={14} />
+                        </button>
+                        <button className="btn btn-icon btn-ghost btn-sm text-error" onClick={() => setDeleteConfirm(team.id)} title={t.actions.delete}>
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
         </div>
       ) : (
         <div style={{
@@ -448,6 +565,13 @@ export default function GlobalTeamsPage() {
                   </div>
                   {/* Actions */}
                   <div style={{ display: 'flex', gap: '4px' }}>
+                    <button
+                      className="btn btn-icon btn-ghost btn-sm"
+                      onClick={() => setDetailTeam(team)}
+                      title={t.v3.bulk.viewDetails}
+                    >
+                      <Eye size={15} />
+                    </button>
                     <button
                       className="btn btn-icon btn-ghost btn-sm"
                       onClick={() => openModal(team.id)}
@@ -654,6 +778,87 @@ export default function GlobalTeamsPage() {
             </div>
           </div>
         </div>
+      )}
+      {/* Team Detail Modal */}
+      {detailTeam && (
+        <div className="modal-overlay" onClick={() => setDetailTeam(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '560px' }} data-testid="team-detail-modal">
+            <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 className="modal-title" style={{ margin: 0 }}>{t.v3.bulk.teamProfile}</h3>
+              <button type="button" className="btn btn-ghost btn-icon btn-sm" onClick={() => setDetailTeam(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                <div style={{ width: '48px', height: '48px', borderRadius: '14px', background: 'var(--brand-violet)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: '16px' }}>
+                  {detailTeam.code.slice(0, 3)}
+                </div>
+                <div>
+                  <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--text-primary)' }}>{detailTeam.name}</div>
+                  <div className="text-xs text-tertiary" style={{ fontFamily: 'var(--font-mono)' }}>{detailTeam.code}</div>
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs text-tertiary font-semibold uppercase mb-xs">{t.common.players}</div>
+                {(() => {
+                  const roster = globalPlayers.filter((p) => p.teamId === detailTeam.id).sort((a, b) => a.deskNumber - b.deskNumber)
+                  if (roster.length === 0) return <div className="text-xs text-secondary">{t.team.noPlayers}</div>
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      {roster.map((pl) => (
+                        <div key={pl.id} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 10px', borderRadius: '8px', background: 'var(--bg-elevated)' }}>
+                          <span className="text-sm font-semibold">{pl.name}</span>
+                          <span className="text-xs text-tertiary">{t.v3.common.desk} {pl.deskNumber}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                })()}
+              </div>
+
+              <div>
+                <div className="text-xs text-tertiary font-semibold uppercase mb-xs">{t.v3.bulk.tournamentHistory}</div>
+                {(() => {
+                  const joined = workspaces.filter((ws) => ws.tournament.teamIds.includes(detailTeam.id))
+                  if (joined.length === 0) return <div className="text-xs text-secondary">{t.v3.bulk.noTournamentsYet}</div>
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      {joined.map((ws) => (
+                        <div key={ws.tournament.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', borderRadius: '8px', background: 'var(--bg-elevated)' }}>
+                          <span className="text-sm font-medium flex items-center gap-xs">
+                            <Trophy size={13} style={{ color: 'var(--brand-violet)' }} /> {ws.tournament.name}
+                          </span>
+                          <span className="text-xs text-tertiary">{ws.tournament.date}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                })()}
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-secondary" onClick={() => { const tm = detailTeam; setDetailTeam(null); openModal(tm.id) }}>
+                <Edit2 size={14} /> {t.actions.edit}
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => setDetailTeam(null)}>
+                {t.v3.common.close}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Add Teams Modal */}
+      {showBulkModal && (
+        <BulkAddTeamsModal
+          onClose={() => setShowBulkModal(false)}
+          onImported={(count) => {
+            setBulkNotice(`${t.v3.bulk.importedBanner}: ${count}`)
+            setTimeout(() => setBulkNotice(null), 4000)
+          }}
+        />
       )}
     </div>
   )

@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Search, Trophy, Users, X } from 'lucide-react'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
-import { getCurrentTranslations } from '../../i18n'
+import { useTranslation } from '../../i18n'
 
 interface CommandItem {
     id: string
@@ -23,7 +23,7 @@ export default function CommandPalette({
     const [query, setQuery] = useState('')
     const inputRef = useRef<HTMLInputElement>(null)
     const navigate = useNavigate()
-    const t = getCurrentTranslations()
+    const { t } = useTranslation()
 
     const workspaces = useWorkspaceStore((s) => s.workspaces)
     const globalTeams = useWorkspaceStore((s) => s.globalTeams)

@@ -2,10 +2,13 @@
 // KAZAKH LOCALIZATION
 // ============================================================================
 
-export const kz = {
+import { KZ_PARITY_PATCH, mergeLocaleTrees } from './v3Parity'
+import { V31_KZ_PATCH } from './v31Enhancements'
+
+const baseKz = {
   app: {
     name: 'Curius',
-    version: 'Нұсқа 2.0',
+    version: 'Нұсқа 3.0',
   },
 
   nav: {
@@ -468,5 +471,7 @@ export const kz = {
     registeredUsers: 'Тіркелген пайдаланушылар',
   },
 } as const
+
+export const kz = mergeLocaleTrees(mergeLocaleTrees(baseKz, KZ_PARITY_PATCH), V31_KZ_PATCH)
 
 export type Localization = typeof kz

@@ -86,7 +86,7 @@ export default function ResultDrawer({
                         transition={{ type: 'spring', stiffness: 320, damping: 32, mass: 0.8 }}
                         style={{
                             position: 'fixed', top: 0, right: 0, bottom: 0, width: '420px',
-                            background: 'var(--c-surface)',
+                            background: 'var(--bg-surface, var(--c-surface))',
                             borderLeft: '1px solid var(--c-border2)',
                             zIndex: 201,
                             display: 'flex', flexDirection: 'column',

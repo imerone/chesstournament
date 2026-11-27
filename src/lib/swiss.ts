@@ -212,16 +212,17 @@ function calculateMatchResult(
         const whiteTeamId = playerTeamMap.get(game.whitePlayerId)
         const isHomeWhite = whiteTeamId === match.homeTeamId
 
-        if (game.result === '1-0') { // White wins
+        if (game.result === '1-0' || game.result === '1-0F' || game.result === 'BYE') { // White wins
             if (isHomeWhite) homePoints += 1
             else awayPoints += 1
-        } else if (game.result === '0-1') { // Black wins
+        } else if (game.result === '0-1' || game.result === '0-1F') { // Black wins
             if (isHomeWhite) awayPoints += 1
             else homePoints += 1
-        } else { // Draw
+        } else if (game.result === '0.5-0.5') { // Draw
             homePoints += 0.5
             awayPoints += 0.5
         }
+        // '0-0F', 'UNPLAYED', 'DISPUTED' award 0 points to both sides
     }
 
     return { homePoints, awayPoints }

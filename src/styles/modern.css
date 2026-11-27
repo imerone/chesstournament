@@ -32,15 +32,39 @@
     --bg-hover: #fbfaf8;
 
     /* Text */
-    --text-primary: #1a1a1a;
-    --text-secondary: rgba(0, 0, 0, 0.65);
-    --text-tertiary: rgba(0, 0, 0, 0.4);
+    --text-primary: #111827;
+    --text-secondary: #374151;
+    --text-tertiary: #6b7280;
     --text-inverse: #FFFFFF;
 
     /* Borders */
-    --border-color: rgba(0, 0, 0, 0.08);
-    --border-light: rgba(0, 0, 0, 0.04);
+    --border-color: rgba(17, 24, 39, 0.14);
+    --border-light: rgba(17, 24, 39, 0.08);
     --border-focus: var(--brand-violet);
+
+    /* Team Round & Card Component Tokens (Light) */
+    --c-bg: #f5f0eb;
+    --c-surface: #ffffff;
+    --c-surface2: #f3efea;
+    --c-border: rgba(17, 24, 39, 0.14);
+    --c-border2: rgba(17, 24, 39, 0.22);
+    --c-text1: #111827;
+    --c-text2: #374151;
+    --c-text3: #6b7280;
+    --c-purple: #2563eb;
+    --c-purple-l: rgba(37, 99, 235, 0.1);
+    --c-purple-g: rgba(37, 99, 235, 0.24);
+    --c-green: #16a34a;
+    --c-green-l: rgba(22, 163, 74, 0.1);
+    --c-red: #dc2626;
+    --c-red-l: rgba(220, 38, 38, 0.1);
+    --c-gold: #d97706;
+    --c-gold-l: rgba(217, 119, 6, 0.12);
+    --c-cyan: #2563eb;
+    --c-cyan-l: rgba(37, 99, 235, 0.1);
+    --font-head: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
 
     /* Status Colors */
     --success: #16a34a;
@@ -91,12 +115,36 @@
     --bg-hover: rgba(255, 255, 255, 0.03);
 
     --text-primary: #f0f0f0;
-    --text-secondary: rgba(255, 255, 255, 0.7);
-    --text-tertiary: rgba(255, 255, 255, 0.45);
+    --text-secondary: rgba(255, 255, 255, 0.78);
+    --text-tertiary: rgba(255, 255, 255, 0.58);
     --text-inverse: #0d0d14;
 
-    --border-color: rgba(255, 255, 255, 0.08);
-    --border-light: rgba(255, 255, 255, 0.05);
+    --border-color: rgba(255, 255, 255, 0.1);
+    --border-light: rgba(255, 255, 255, 0.06);
+
+    /* Team Round & Card Component Tokens (Dark) */
+    --c-bg: #0d0d14;
+    --c-surface: rgba(255, 255, 255, 0.04);
+    --c-surface2: rgba(255, 255, 255, 0.07);
+    --c-border: rgba(255, 255, 255, 0.1);
+    --c-border2: rgba(255, 255, 255, 0.16);
+    --c-text1: #f0f0f0;
+    --c-text2: rgba(255, 255, 255, 0.78);
+    --c-text3: rgba(255, 255, 255, 0.58);
+    --c-purple: #3b82f6;
+    --c-purple-l: rgba(37, 99, 235, 0.15);
+    --c-purple-g: rgba(37, 99, 235, 0.3);
+    --c-green: #22c55e;
+    --c-green-l: rgba(22, 163, 74, 0.15);
+    --c-red: #ef4444;
+    --c-red-l: rgba(239, 68, 68, 0.15);
+    --c-gold: #f59e0b;
+    --c-gold-l: rgba(245, 158, 11, 0.16);
+    --c-cyan: #60a5fa;
+    --c-cyan-l: rgba(59, 130, 246, 0.14);
+    --font-head: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
 
     --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
     --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
@@ -617,13 +665,13 @@ body {
 .form-textarea {
     width: 100%;
     padding: 10px 14px;
-    border: 1.5px solid transparent;
+    border: 1.5px solid var(--border-color);
     border-radius: 10px;
     background-color: var(--bg-input);
     color: var(--text-primary);
     font-size: 13px;
     font-family: inherit;
-    transition: all 0.2s ease;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .form-input:focus,
@@ -782,25 +830,23 @@ body {
 }
 
 .table th {
-    padding: 12px 14px;
+    padding: 11px 14px;
     text-align: left;
-    font-size: 10px;
-    font-weight: 500;
-    /* Minimal font weight */
-    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-secondary);
+    background-color: var(--bg-surface-secondary);
     text-transform: uppercase;
-    letter-spacing: 0.1em;
-    /* 0.1em spacing */
-    opacity: 0.4;
-    /* 0.4 opacity */
-    border-bottom: 1px solid var(--border-light);
+    letter-spacing: 0.06em;
+    border-bottom: 1.5px solid var(--border-color);
 }
 
 .table td {
     padding: 12px 14px;
     border-bottom: 1px solid var(--border-light);
     font-size: 13px;
-    color: var(--text-secondary);
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
 }
 
 .table tbody tr {
@@ -809,27 +855,25 @@ body {
 
 .table tbody tr:hover {
     background-color: var(--bg-hover);
-    /* rgba(255,255,255,0.03) on dark */
 }
 
 .table tbody tr:last-child td {
     border-bottom: 1px solid var(--border-light);
-    /* Maintain consistency */
 }
 
-/* Rank Highlighting */
+/* Rank Highlighting (Theme-safe) */
 .table tbody tr.rank-1 {
-    background: linear-gradient(90deg, #FEF3C7 0%, transparent 100%);
+    background: rgba(245, 158, 11, 0.12);
     border-left: 3px solid #F59E0B;
 }
 
 .table tbody tr.rank-2 {
-    background: linear-gradient(90deg, #E5E7EB 0%, transparent 100%);
+    background: rgba(148, 163, 184, 0.12);
     border-left: 3px solid #9CA3AF;
 }
 
 .table tbody tr.rank-3 {
-    background: linear-gradient(90deg, #FED7AA 0%, transparent 100%);
+    background: rgba(249, 115, 22, 0.11);
     border-left: 3px solid #F97316;
 }
 
@@ -1695,4 +1739,253 @@ body {
 /* Backward-compat aliases */
 .text-brand-red {
     color: var(--brand-violet);
+}
+
+
+/* ============================================================================
+   AUTH PAGES & PRE-LOGIN THEME SUPPORT (CURIUS v3.1)
+   ============================================================================ */
+
+.form-input::placeholder,
+.form-textarea::placeholder {
+    color: var(--text-tertiary);
+    opacity: 1;
+}
+
+.auth-page {
+    min-height: 100vh;
+    width: 100%;
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    position: relative;
+    transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.auth-topbar {
+    position: absolute;
+    top: 16px;
+    right: 20px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.auth-lang-group {
+    display: flex;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 10px;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-color);
+}
+
+.auth-card {
+    width: 100%;
+    max-width: 400px;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: 16px;
+    padding: 32px 28px;
+    box-shadow: var(--shadow-lg);
+}
+
+.auth-brand {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    margin-bottom: 24px;
+}
+
+.auth-logo-wrap {
+    width: 68px;
+    height: 68px;
+    border-radius: 50%;
+    padding: 3px;
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-elevated);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 14px;
+}
+
+.auth-logo-img {
+    width: 60px;
+    height: 60px;
+    border-radius: 50%;
+    object-fit: cover;
+}
+
+.auth-title {
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin: 0 0 6px 0;
+    letter-spacing: -0.01em;
+}
+
+.auth-subtitle {
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin: 0;
+}
+
+.auth-form {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.auth-input-wrap {
+    position: relative;
+}
+
+.auth-input-icon {
+    position: absolute;
+    left: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--text-tertiary);
+    pointer-events: none;
+}
+
+.auth-input {
+    padding-left: 36px !important;
+}
+
+.auth-input-password {
+    padding-right: 38px !important;
+}
+
+.auth-eye-btn {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: none;
+    border: none;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    padding: 4px;
+    display: flex;
+    align-items: center;
+}
+
+.auth-eye-btn:hover {
+    color: var(--text-primary);
+}
+
+.auth-error-banner {
+    background-color: var(--error-light);
+    border: 1px solid var(--error);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--error);
+}
+
+.auth-field-error {
+    display: block;
+    margin-top: 4px;
+    font-size: 12px;
+    color: var(--error);
+}
+
+.auth-submit-btn {
+    margin-top: 4px;
+    padding: 11px 16px !important;
+    font-size: 14px !important;
+    font-weight: 600 !important;
+}
+
+.auth-footer-link {
+    margin-top: 20px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.auth-link {
+    color: var(--brand-violet);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.auth-link:hover {
+    text-decoration: underline;
+}
+
+.auth-security-note {
+    margin-top: 14px;
+    margin-bottom: 0;
+    text-align: center;
+    font-size: 11px;
+    color: var(--text-tertiary);
+}
+
+.badge-error {
+    background-color: var(--error-light);
+    color: var(--error);
+}
+
+@media (max-width: 1140px) {
+    .header-meta-secondary {
+        display: none;
+    }
+}
+
+@media (max-width: 760px) {
+    .header-meta-pill {
+        display: none !important;
+    }
+}
+
+/* Live Standings / Hall 72% Table + 28% QR Side-by-Side Layout */
+.live-hall-split-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 72fr) minmax(0, 28fr);
+    gap: 20px;
+    align-items: start;
+}
+
+.live-hall-main-col {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.live-hall-qr-aside {
+    min-width: 0;
+    position: sticky;
+    top: 16px;
+}
+
+.live-hall-categories-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+}
+
+@media (max-width: 960px) {
+    .live-hall-split-grid {
+        grid-template-columns: 1fr;
+    }
+    .live-hall-qr-aside {
+        position: static;
+    }
+}
+
+@media (max-width: 680px) {
+    .live-hall-categories-grid {
+        grid-template-columns: 1fr;
+    }
 }

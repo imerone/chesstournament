@@ -1,14 +1,13 @@
 import { PenTool, Trash2, CheckCircle } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { useState } from 'react'
-import { getCurrentTranslations } from '../../../../i18n'
+import { useTranslation } from '../../../../i18n'
 import { useWorkspaceStore } from '../../../../stores/workspaceStore'
 import type { GameResult } from '../../../../types'
 import MatchCard from './MatchCard'
 
 export default function CustomRounds() {
-    const t = getCurrentTranslations()
-    void t
+    const { t } = useTranslation()
 
     const activeTournament = useWorkspaceStore(s => s.getActiveTournament())
     const getWorkspaceTeams = useWorkspaceStore(s => s.getWorkspaceTeams)
@@ -64,9 +63,9 @@ export default function CustomRounds() {
                 <h3 style={{
                     fontFamily: 'var(--font-head)', fontSize: '20px', fontWeight: '800',
                     color: 'var(--c-text1)', marginBottom: '8px',
-                }}>No Rounds Created</h3>
+                }}>{t.v3.common.noRoundsYetTitle}</h3>
                 <p style={{ fontSize: '13px', color: 'var(--c-text3)', marginBottom: '24px', maxWidth: '360px', margin: '0 auto 24px' }}>
-                    Generate rounds from your custom configuration, or add teams and try again.
+                    {t.v3.rounds.noRoundsYet}
                 </p>
                 <button onClick={() => generateRounds()} style={{
                     padding: '12px 28px', borderRadius: '10px',
@@ -76,7 +75,7 @@ export default function CustomRounds() {
                     cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '8px',
                     boxShadow: '0 4px 20px rgba(245,158,11,0.4)',
                 }}>
-                    <PenTool size={16} /> Generate Rounds
+                    <PenTool size={16} /> {t.v3.rounds.generateAll}
                 </button>
             </div>
         )
@@ -97,7 +96,7 @@ export default function CustomRounds() {
                     </div>
                     <div>
                         <h2 style={{ fontFamily: 'var(--font-head)', fontSize: '16px', fontWeight: '800', color: 'var(--c-text1)', margin: 0 }}>
-                            Custom Format
+                            {t.v3.common.customFormatTitle}
                         </h2>
                         <div style={{ fontSize: '11px', color: 'var(--c-text3)', marginTop: '1px' }}>
                             {rounds.length} rounds · manually defined pairings

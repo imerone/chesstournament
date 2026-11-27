@@ -1,46 +1,86 @@
 // ============================================================================
-// WORKSPACE STORE - Tournament Workspaces (Multi-Runtime)
+// WORKSPACE STORE — Tournament Workspaces (Multi-Runtime, Curius v3.0)
 // ============================================================================
-// Each "workspace" is an active tournament session that can run independently
+// Supports both Team and Individual tournaments with isolated workspaces,
+// v2 -> v3 non-destructive migration, participant registration registry,
+// custom tournament templates, audit logs, and recovery snapshots.
+// ============================================================================
 
 import { create } from 'zustand'
 import { v4 as uuidv4 } from 'uuid'
 import type {
-  Tournament,
-  TournamentInput,
-  TournamentStatus,
-  Team,
-  TeamInput,
+  AuditLogEntry,
+  DrawingOfLotsDecision,
+  EligibilityStatus,
+  GameResult,
+  Participant,
+  ParticipantInput,
   Player,
   PlayerInput,
-  GameResult,
+  Round,
+  RoundStatus,
+  Team,
+  TeamInput,
+  Tournament,
+  TournamentInput,
+  TournamentPreset,
+  TournamentStatus,
 } from '../types'
 import { generateRounds } from '../lib/roundRobin'
 import { generateNextSwissRound, getDefaultSwissConfig } from '../lib/swiss'
-import { generateSingleElimBracket, generateDoubleElimBracket, getDefaultKnockoutConfig, resolveBracketAdvancement } from '../lib/knockout'
+import {
+  generateIndividualKnockoutRounds,
+  generateIndividualRoundRobinRounds,
+  generateNextIndividualSwissRound,
+} from '../lib/individualSwiss'
+import {
+  generateDoubleElimBracket,
+  generateSingleElimBracket,
+  getDefaultKnockoutConfig,
+  resolveBracketAdvancement,
+} from '../lib/knockout'
 import { createCustomRounds } from '../lib/custom'
-import { type Language } from '../i18n'
+import { getBlackPoints, getWhitePoints, isResolvedResult } from '../lib/standings'
+import {
+  CURRENT_STORAGE_VERSION,
+  migrateWorkspacePayload,
+  sanitizeText,
+  validateWorkspaceImport,
+} from '../lib/migration'
+import { initLanguage, setLanguage as setI18nLanguage, type Language } from '../i18n'
 
 // ============================================================================
-// WORKSPACE TYPES
+// TYPES & CONSTANTS
 // ============================================================================
 
-// Storage version — increment when data shape changes
-const STORAGE_VERSION = 2
+const STORAGE_KEY = 'curius-workspace-state'
+const BACKUP_PRE_V3_KEY = 'curius-backup-v2-pre-migration'
+const SNAPSHOTS_KEY = 'curius-recovery-snapshots'
+const MAX_RECOVERY_SNAPSHOTS = 10
+
+export interface RecoverySnapshot {
+  id: string
+  label: string
+  createdAt: string
+  payloadJson: string
+}
 
 interface TournamentWorkspace {
   tournament: Tournament
-  isActive: boolean // Can have multiple active workspaces
+  isActive: boolean
 }
 
 interface WorkspaceState {
   // Global entities (exist outside tournaments)
   globalTeams: Team[]
   globalPlayers: Player[]
+  globalParticipants: Participant[]
+  savedTemplates: TournamentPreset[]
+  auditLog: AuditLogEntry[]
 
   // Tournament workspaces (can have multiple active)
   workspaces: TournamentWorkspace[]
-  activeWorkspaceId: string | null // Currently viewed workspace
+  activeWorkspaceId: string | null
 
   // UI State
   theme: 'light' | 'dark'
@@ -54,39 +94,137 @@ interface WorkspaceState {
   warnings: string[]
 }
 
+export interface AuditActor {
+  userId: string
+  userName: string
+  userRole: string
+}
+
 interface WorkspaceStore extends WorkspaceState {
   // Initialization
   initialize: () => Promise<void>
 
-  // Global Team Actions
-  addTeam: (data: TeamInput) => void
+  // Audit & Recovery
+  appendAuditLog: (
+    entry: Omit<AuditLogEntry, 'id' | 'timestamp' | 'userId' | 'userName' | 'userRole'>,
+    actor?: AuditActor
+  ) => void
+  createRecoverySnapshot: (label: string) => void
+  getRecoverySnapshots: () => RecoverySnapshot[]
+  restoreRecoverySnapshot: (snapshotId: string) => boolean
+  exportWorkspaceJson: () => string
+  importWorkspaceJson: (jsonText: string, actor?: AuditActor) => { success: boolean; errors: string[] }
+
+  // Global Team Actions (v2 preserved)
+  addTeam: (data: TeamInput) => string
   updateTeam: (id: string, data: Partial<TeamInput>) => void
   deleteTeam: (id: string) => void
 
-  // Global Player Actions
+  // Global Player Actions (v2 preserved)
   addPlayer: (data: PlayerInput) => void
   updatePlayer: (id: string, data: Partial<PlayerInput>) => void
   deletePlayer: (id: string) => void
 
+  // Global Participant Actions (v3 Registration & Database)
+  addParticipant: (
+    data: ParticipantInput,
+    options?: { tournamentId?: string; actor?: AuditActor; reason?: string }
+  ) => string
+  importParticipants: (
+    rows: ParticipantInput[],
+    options?: { tournamentId?: string; actor?: AuditActor; sourceLabel?: string }
+  ) => { addedIds: string[]; updatedIds: string[] }
+  updateParticipant: (
+    id: string,
+    data: Partial<Participant>,
+    options?: { actor?: AuditActor; reason?: string }
+  ) => void
+  withdrawParticipant: (
+    id: string,
+    options?: { tournamentId?: string; roundNumber?: number; reason?: string; actor?: AuditActor }
+  ) => void
+  reinstateParticipant: (id: string, options?: { actor?: AuditActor; reason?: string }) => void
+  deleteParticipant: (id: string, options?: { actor?: AuditActor; reason?: string }) => void
+  checkInParticipant: (id: string, checkedIn: boolean, actor?: AuditActor) => void
+  bulkCheckIn: (ids: string[], checkedIn: boolean, actor?: AuditActor) => void
+  verifyParticipantEligibility: (
+    id: string,
+    status: EligibilityStatus,
+    note?: string,
+    actor?: AuditActor
+  ) => void
+  assignParticipantsToTournament: (tournamentId: string, participantIds: string[], actor?: AuditActor) => void
+  addParticipantsToTournament: (tournamentId: string, participantIdsToAdd: string[], actor?: AuditActor) => void
+  removeParticipantFromTournament: (tournamentId: string, participantId: string, actor?: AuditActor) => void
+  assignParticipantToTeam: (participantId: string, teamId: string, deskNumber: number) => void
+  addTeamsToTournament: (tournamentId: string, teamIdsToAdd: string[], actor?: AuditActor) => void
+  removeTeamFromTournament: (tournamentId: string, teamId: string, actor?: AuditActor) => void
+
+  // Templates
+  saveTemplate: (preset: Omit<TournamentPreset, 'id' | 'isBuiltIn'>) => string
+  deleteTemplate: (id: string) => void
+
   // Workspace Management
-  createWorkspace: (data: TournamentInput) => string
+  createWorkspace: (data: TournamentInput, actor?: AuditActor) => string
   enterWorkspace: (tournamentId: string) => void
   exitWorkspace: () => void
-  closeWorkspace: (tournamentId: string) => void
-  updateWorkspaceTournament: (tournamentId: string, data: Partial<TournamentInput>) => void
+  closeWorkspace: (tournamentId: string, actor?: AuditActor) => void
+  updateWorkspaceTournament: (
+    tournamentId: string,
+    data: Partial<TournamentInput | Tournament>,
+    options?: { allowWhenRunning?: boolean; actor?: AuditActor; reason?: string }
+  ) => void
 
   // Tournament Actions (within active workspace)
   generateRounds: () => void
   generateNextSwissRound: () => { success: boolean; warnings?: string[]; error?: string }
-  clearRounds: () => void
+  generateNextIndividualRound: (options?: {
+    allowIncompletePreviousRound?: boolean
+    allowForcedRematch?: boolean
+    actor?: AuditActor
+  }) => { success: boolean; warnings?: string[]; error?: string }
+  generateIndividualNonSwissRounds: (actor?: AuditActor) => { success: boolean; error?: string }
+  setRoundStatus: (
+    roundId: string,
+    status: RoundStatus,
+    options?: { actor?: AuditActor; reason?: string }
+  ) => void
+  publishRound: (roundId: string, actor?: AuditActor) => void
+  cancelUnpublishedRound: (roundId: string, actor?: AuditActor) => boolean
+  rollbackLastRound: (reason: string, actor?: AuditActor) => boolean
+  overridePairing: (
+    roundId: string,
+    matchIndex: number,
+    whiteParticipantId: string,
+    blackParticipantId: string | null,
+    reason: string,
+    actor?: AuditActor
+  ) => void
+  importRoundPairings: (round: Round, actor?: AuditActor) => void
+  recordDrawingOfLots: (
+    tournamentId: string,
+    decision: Omit<DrawingOfLotsDecision, 'id' | 'recordedAt'>,
+    actor?: AuditActor
+  ) => void
+  clearRounds: (actor?: AuditActor) => void
   setCurrentRound: (index: number) => void
   setLiveRound: (index: number) => void
   nextRound: () => void
   previousRound: () => void
-  enterResult: (gameId: string, result: GameResult | null) => void
-  lockRound: (roundId: string) => void
-  unlockRound: (roundId: string) => void
-  setTournamentStatus: (tournamentId: string, status: TournamentStatus) => boolean
+  enterResult: (
+    gameId: string,
+    result: GameResult | null,
+    options?: { actor?: AuditActor; note?: string; reason?: string; verified?: boolean }
+  ) => void
+  verifyGameResult: (gameId: string, verified: boolean, actor?: AuditActor) => void
+  bulkVerifyRoundResults: (roundId: string, actor?: AuditActor) => void
+  lockRound: (roundId: string, actor?: AuditActor) => void
+  unlockRound: (roundId: string, actor?: AuditActor, reason?: string) => void
+  setTournamentStatus: (
+    tournamentId: string,
+    status: TournamentStatus,
+    options?: { actor?: AuditActor; reason?: string }
+  ) => boolean
 
   // Warnings
   addWarning: (message: string) => void
@@ -103,6 +241,7 @@ interface WorkspaceStore extends WorkspaceState {
   getActiveTournament: () => Tournament | null
   getWorkspaceTeams: (tournamentId: string) => Team[]
   getWorkspacePlayers: (tournamentId: string) => Player[]
+  getWorkspaceParticipants: (tournamentId: string) => Participant[]
   isInTournamentContext: () => boolean
 }
 
@@ -110,16 +249,64 @@ interface WorkspaceStore extends WorkspaceState {
 // INITIAL STATE
 // ============================================================================
 
+const getInitialTheme = (): 'light' | 'dark' => {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('curius-theme')
+      if (saved === 'light' || saved === 'dark') return saved
+    }
+  } catch {
+    // Ignore
+  }
+  return 'dark'
+}
+
+const getInitialLang = (): Language => {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const saved = localStorage.getItem('curius-language')
+      if (saved === 'en' || saved === 'kz' || saved === 'ru') return saved
+    }
+  } catch {
+    // Ignore
+  }
+  return 'en'
+}
+
 const initialState: WorkspaceState = {
   globalTeams: [],
   globalPlayers: [],
+  globalParticipants: [],
+  savedTemplates: [],
+  auditLog: [],
   workspaces: [],
   activeWorkspaceId: null,
-  theme: 'dark',
-  language: 'en',
+  theme: getInitialTheme(),
+  language: getInitialLang(),
   sidebarCollapsed: false,
   isInitialized: false,
   warnings: [],
+}
+
+function getCurrentSessionActor(): AuditActor {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem('curius_session')
+      if (raw) {
+        const user = JSON.parse(raw)
+        if (user && user.id) {
+          return {
+            userId: String(user.id),
+            userName: String(user.name || user.email || 'System'),
+            userRole: String(user.role || 'user'),
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return { userId: 'system', userName: 'System', userRole: 'system' }
 }
 
 // ============================================================================
@@ -130,69 +317,74 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   ...initialState,
 
   // ===========================================================================
-  // INITIALIZATION
+  // INITIALIZATION & MIGRATION
   // ===========================================================================
 
   initialize: async () => {
     try {
-      // Load language from localStorage (sync with i18n module)
-      const savedLang = localStorage.getItem('curius-language') as Language | null
-      const currentLang: Language = (savedLang && (savedLang === 'en' || savedLang === 'kz' || savedLang === 'ru'))
-        ? savedLang
-        : 'en'
+      const savedLang =
+        typeof localStorage !== 'undefined'
+          ? (localStorage.getItem('curius-language') as Language | null)
+          : null
+      const currentLang: Language =
+        savedLang && (savedLang === 'en' || savedLang === 'kz' || savedLang === 'ru')
+          ? savedLang
+          : 'en'
 
-      // Initialize i18n module
-      try {
-        const { initLanguage, setLanguage: setI18nLang } = await import('../i18n')
-        initLanguage()
-        // Ensure i18n module has the correct language
-        if (savedLang) {
-          setI18nLang(savedLang)
-        }
-      } catch (e) {
-        console.warn('Failed to init i18n:', e)
-      }
+      initLanguage()
+      setI18nLanguage(currentLang)
 
-      // Load from localStorage
-      const saved = localStorage.getItem('curius-workspace-state')
-      const savedSidebar = localStorage.getItem('curius-sidebar')
+      const saved =
+        typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null
+      const savedSidebar =
+        typeof localStorage !== 'undefined' ? localStorage.getItem('curius-sidebar') : null
+      const savedTheme =
+        typeof localStorage !== 'undefined' ? localStorage.getItem('curius-theme') : null
 
-      const initialState: Partial<WorkspaceState> = {
+      const nextState: Partial<WorkspaceState> = {
         language: currentLang,
+        theme: savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'dark',
       }
 
       if (saved) {
         const parsed = JSON.parse(saved)
-        // Migration: ensure all tournaments have 'status' field
-        if (parsed.workspaces) {
-          for (const ws of parsed.workspaces) {
-            if (ws.tournament && !ws.tournament.status) {
-              ws.tournament.status = ws.tournament.rounds?.length > 0 ? 'running' : 'draft'
-            }
+        const rawVersion = typeof parsed?._version === 'number' ? parsed._version : 1
+        if (rawVersion < CURRENT_STORAGE_VERSION && typeof localStorage !== 'undefined') {
+          if (!localStorage.getItem(BACKUP_PRE_V3_KEY)) {
+            localStorage.setItem(BACKUP_PRE_V3_KEY, saved)
           }
         }
-        Object.assign(initialState, parsed)
-        // Override with language from localStorage (source of truth)
-        if (savedLang) {
-          initialState.language = savedLang
-        }
+
+        const { payload } = migrateWorkspacePayload(parsed)
+        nextState.globalTeams = payload.globalTeams
+        nextState.globalPlayers = payload.globalPlayers
+        nextState.globalParticipants = payload.globalParticipants
+        nextState.savedTemplates = payload.savedTemplates
+        nextState.auditLog = payload.auditLog
+        nextState.workspaces = payload.workspaces
+        if (payload.theme && !savedTheme) nextState.theme = payload.theme
+        if (savedLang) nextState.language = savedLang
+        else if (payload.language) nextState.language = payload.language
       }
 
-      // Load sidebar state separately if not in main state
-      if (savedSidebar && !('sidebarCollapsed' in (initialState as any))) {
-        initialState.sidebarCollapsed = savedSidebar === '1'
+      if (savedSidebar) {
+        nextState.sidebarCollapsed = savedSidebar === '1'
       }
 
-      // Load activeWorkspaceId from localStorage
-      const savedActiveWorkspace = localStorage.getItem('curius-active-workspace')
+      const savedActiveWorkspace =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem('curius-active-workspace')
+          : null
       if (savedActiveWorkspace) {
-        initialState.activeWorkspaceId = savedActiveWorkspace
+        nextState.activeWorkspaceId = savedActiveWorkspace
       }
 
-      set({ ...initialState, isInitialized: true } as WorkspaceState)
+      set({ ...nextState, isInitialized: true } as WorkspaceState)
+      saveState()
 
-      // Apply theme
-      document.documentElement.setAttribute('data-theme', get().theme)
+      if (typeof document !== 'undefined') {
+        document.documentElement.setAttribute('data-theme', get().theme)
+      }
     } catch (error) {
       console.error('Init error:', error)
       set({ isInitialized: true })
@@ -200,7 +392,130 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   // ===========================================================================
-  // GLOBAL TEAMS
+  // AUDIT LOG & RECOVERY SNAPSHOTS
+  // ===========================================================================
+
+  appendAuditLog: (entry, actor) => {
+    const resolvedActor = actor || getCurrentSessionActor()
+    const logEntry: AuditLogEntry = {
+      id: uuidv4(),
+      timestamp: new Date().toISOString(),
+      userId: resolvedActor.userId,
+      userName: resolvedActor.userName,
+      userRole: resolvedActor.userRole,
+      ...entry,
+    }
+    set((state) => ({
+      auditLog: [logEntry, ...state.auditLog].slice(0, 2000),
+    }))
+    saveState()
+  },
+
+  createRecoverySnapshot: (label) => {
+    if (typeof localStorage === 'undefined') return
+    try {
+      const currentRaw = localStorage.getItem(STORAGE_KEY)
+      if (!currentRaw) return
+      const existingRaw = localStorage.getItem(SNAPSHOTS_KEY)
+      const list: RecoverySnapshot[] = existingRaw ? JSON.parse(existingRaw) : []
+      const snapshot: RecoverySnapshot = {
+        id: uuidv4(),
+        label,
+        createdAt: new Date().toISOString(),
+        payloadJson: currentRaw,
+      }
+      const next = [snapshot, ...list].slice(0, MAX_RECOVERY_SNAPSHOTS)
+      localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(next))
+    } catch (err) {
+      console.warn('Could not store recovery snapshot:', err)
+    }
+  },
+
+  getRecoverySnapshots: () => {
+    if (typeof localStorage === 'undefined') return []
+    try {
+      const existingRaw = localStorage.getItem(SNAPSHOTS_KEY)
+      return existingRaw ? (JSON.parse(existingRaw) as RecoverySnapshot[]) : []
+    } catch {
+      return []
+    }
+  },
+
+  restoreRecoverySnapshot: (snapshotId) => {
+    const snapshots = get().getRecoverySnapshots()
+    const target = snapshots.find((s) => s.id === snapshotId)
+    if (!target) return false
+    const result = get().importWorkspaceJson(target.payloadJson)
+    return result.success
+  },
+
+  exportWorkspaceJson: () => {
+    const state = get()
+    return JSON.stringify(
+      {
+        exportVersion: '3.0',
+        exportDate: new Date().toISOString(),
+        data: {
+          _version: CURRENT_STORAGE_VERSION,
+          globalTeams: state.globalTeams,
+          globalPlayers: state.globalPlayers,
+          globalParticipants: state.globalParticipants,
+          savedTemplates: state.savedTemplates,
+          auditLog: state.auditLog,
+          workspaces: state.workspaces,
+          theme: state.theme,
+          language: state.language,
+        },
+      },
+      null,
+      2
+    )
+  },
+
+  importWorkspaceJson: (jsonText, actor) => {
+    try {
+      const parsed = JSON.parse(jsonText)
+      const validation = validateWorkspaceImport(parsed)
+      if (!validation.valid || !validation.payload) {
+        return { success: false, errors: validation.errors }
+      }
+
+      get().createRecoverySnapshot('Auto-backup before JSON import')
+
+      const p = validation.payload
+      set({
+        globalTeams: p.globalTeams,
+        globalPlayers: p.globalPlayers,
+        globalParticipants: p.globalParticipants,
+        savedTemplates: p.savedTemplates,
+        auditLog: p.auditLog,
+        workspaces: p.workspaces,
+        activeWorkspaceId: null,
+      })
+      saveState()
+      get().appendAuditLog(
+        {
+          action: 'workspace_backup_imported',
+          entityType: 'import_export',
+          newValue: {
+            tournamentsCount: p.workspaces.length,
+            participantsCount: p.globalParticipants.length,
+            teamsCount: p.globalTeams.length,
+          },
+        },
+        actor
+      )
+      return { success: true, errors: [] }
+    } catch (error) {
+      return {
+        success: false,
+        errors: [error instanceof Error ? error.message : 'Invalid JSON file'],
+      }
+    }
+  },
+
+  // ===========================================================================
+  // GLOBAL TEAMS (v2 preserved)
   // ===========================================================================
 
   addTeam: (data) => {
@@ -211,6 +526,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
     set((state) => ({ globalTeams: [...state.globalTeams, team] }))
     saveState()
+    return team.id
   },
 
   updateTeam: (id, data) => {
@@ -224,6 +540,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set((state) => ({
       globalTeams: state.globalTeams.filter((t) => t.id !== id),
       globalPlayers: state.globalPlayers.filter((p) => p.teamId !== id),
+      globalParticipants: state.globalParticipants.map((pt) =>
+        pt.teamId === id ? { ...pt, teamId: undefined, deskNumber: undefined } : pt
+      ),
       workspaces: state.workspaces.map((ws) => ({
         ...ws,
         tournament: {
@@ -237,28 +556,607 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   // ===========================================================================
-  // GLOBAL PLAYERS
+  // GLOBAL PLAYERS (v2 preserved)
   // ===========================================================================
 
   addPlayer: (data) => {
+    const id = uuidv4()
+    const now = new Date().toISOString()
     const player: Player = {
-      id: uuidv4(),
+      id,
       ...data,
-      createdAt: new Date().toISOString(),
+      createdAt: now,
     }
-    set((state) => ({ globalPlayers: [...state.globalPlayers, player] }))
+    const participant: Participant = {
+      id,
+      fullName: data.name,
+      gender: data.gender || 'unspecified',
+      rating: data.rating,
+      teamId: data.teamId,
+      deskNumber: data.deskNumber,
+      registeredAt: now,
+      registrationSource: 'manual',
+      registrationStatus: 'registered',
+      eligibilityStatus: 'verified',
+      checkedIn: true,
+      createdAt: now,
+      updatedAt: now,
+    }
+    set((state) => ({
+      globalPlayers: [...state.globalPlayers, player],
+      globalParticipants: [...state.globalParticipants, participant],
+    }))
     saveState()
   },
 
   updatePlayer: (id, data) => {
+    const now = new Date().toISOString()
     set((state) => ({
       globalPlayers: state.globalPlayers.map((p) => (p.id === id ? { ...p, ...data } : p)),
+      globalParticipants: state.globalParticipants.map((pt) =>
+        pt.id === id
+          ? {
+              ...pt,
+              fullName: data.name ?? pt.fullName,
+              teamId: data.teamId ?? pt.teamId,
+              deskNumber: data.deskNumber ?? pt.deskNumber,
+              rating: data.rating ?? pt.rating,
+              gender: data.gender ?? pt.gender,
+              updatedAt: now,
+            }
+          : pt
+      ),
     }))
     saveState()
   },
 
   deletePlayer: (id) => {
-    set((state) => ({ globalPlayers: state.globalPlayers.filter((p) => p.id !== id) }))
+    set((state) => ({
+      globalPlayers: state.globalPlayers.filter((p) => p.id !== id),
+      globalParticipants: state.globalParticipants.filter((pt) => pt.id !== id),
+      workspaces: state.workspaces.map((ws) => ({
+        ...ws,
+        tournament: {
+          ...ws.tournament,
+          participantIds: (ws.tournament.participantIds || []).filter((pid) => pid !== id),
+        },
+      })),
+    }))
+    saveState()
+  },
+
+  // ===========================================================================
+  // GLOBAL PARTICIPANTS (v3 Registration & Database)
+  // ===========================================================================
+
+  addParticipant: (data, options) => {
+    const id = uuidv4()
+    const now = new Date().toISOString()
+    const participant: Participant = {
+      ...data,
+      id,
+      fullName: sanitizeText(data.fullName),
+      studentId: data.studentId ? sanitizeText(data.studentId) : undefined,
+      university: data.university ? sanitizeText(data.university) : undefined,
+      faculty: data.faculty ? sanitizeText(data.faculty) : undefined,
+      fideId: data.fideId ? sanitizeText(data.fideId) : undefined,
+      email: data.email ? sanitizeText(data.email) : undefined,
+      phone: data.phone ? sanitizeText(data.phone) : undefined,
+      registeredAt: data.registeredAt || now,
+      createdAt: now,
+      updatedAt: now,
+    }
+
+    set((state) => ({
+      globalParticipants: [...state.globalParticipants, participant],
+      workspaces: options?.tournamentId
+        ? state.workspaces.map((ws) =>
+            ws.tournament.id === options.tournamentId
+              ? {
+                  ...ws,
+                  tournament: {
+                    ...ws.tournament,
+                    participantIds: Array.from(
+                      new Set([...(ws.tournament.participantIds || []), id])
+                    ),
+                    updatedAt: now,
+                  },
+                }
+              : ws
+          )
+        : state.workspaces,
+    }))
+    saveState()
+
+    get().appendAuditLog(
+      {
+        tournamentId: options?.tournamentId,
+        action: data.lateRegistrationOverride
+          ? 'participant_late_registration'
+          : 'participant_registered',
+        entityType: 'participant',
+        entityId: id,
+        newValue: {
+          fullName: participant.fullName,
+          gender: participant.gender,
+          studentId: participant.studentId,
+          academicYear: participant.academicYear,
+        },
+        reason: options?.reason,
+      },
+      options?.actor
+    )
+
+    return id
+  },
+
+  importParticipants: (rows, options) => {
+    const now = new Date().toISOString()
+    const addedIds: string[] = []
+    const updatedIds: string[] = []
+    const newParticipants: Participant[] = []
+
+    for (const row of rows) {
+      const id = uuidv4()
+      addedIds.push(id)
+      newParticipants.push({
+        ...row,
+        id,
+        fullName: sanitizeText(row.fullName),
+        studentId: row.studentId ? sanitizeText(row.studentId) : undefined,
+        university: row.university ? sanitizeText(row.university) : undefined,
+        faculty: row.faculty ? sanitizeText(row.faculty) : undefined,
+        fideId: row.fideId ? sanitizeText(row.fideId) : undefined,
+        email: row.email ? sanitizeText(row.email) : undefined,
+        phone: row.phone ? sanitizeText(row.phone) : undefined,
+        registeredAt: row.registeredAt || now,
+        createdAt: now,
+        updatedAt: now,
+      })
+    }
+
+    set((state) => ({
+      globalParticipants: [...state.globalParticipants, ...newParticipants],
+      workspaces: options?.tournamentId
+        ? state.workspaces.map((ws) =>
+            ws.tournament.id === options.tournamentId
+              ? {
+                  ...ws,
+                  tournament: {
+                    ...ws.tournament,
+                    participantIds: Array.from(
+                      new Set([...(ws.tournament.participantIds || []), ...addedIds])
+                    ),
+                    updatedAt: now,
+                  },
+                }
+              : ws
+          )
+        : state.workspaces,
+    }))
+    saveState()
+
+    get().appendAuditLog(
+      {
+        tournamentId: options?.tournamentId,
+        action: 'participants_imported',
+        entityType: 'import_export',
+        newValue: { count: addedIds.length, source: options?.sourceLabel || 'import' },
+      },
+      options?.actor
+    )
+
+    return { addedIds, updatedIds }
+  },
+
+  updateParticipant: (id, data, options) => {
+    const existing = get().globalParticipants.find((p) => p.id === id)
+    if (!existing) return
+    const now = new Date().toISOString()
+    const updated: Participant = {
+      ...existing,
+      ...data,
+      fullName: data.fullName !== undefined ? sanitizeText(data.fullName) : existing.fullName,
+      updatedAt: now,
+    }
+    set((state) => ({
+      globalParticipants: state.globalParticipants.map((p) => (p.id === id ? updated : p)),
+      globalPlayers: state.globalPlayers.map((pl) =>
+        pl.id === id
+          ? {
+              ...pl,
+              name: updated.fullName,
+              rating: updated.rating,
+              gender: updated.gender,
+              teamId: updated.teamId ?? pl.teamId,
+              deskNumber: updated.deskNumber ?? pl.deskNumber,
+            }
+          : pl
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        action: 'participant_updated',
+        entityType: 'participant',
+        entityId: id,
+        previousValue: { fullName: existing.fullName, gender: existing.gender, rating: existing.rating },
+        newValue: { fullName: updated.fullName, gender: updated.gender, rating: updated.rating },
+        reason: options?.reason,
+      },
+      options?.actor
+    )
+  },
+
+  withdrawParticipant: (id, options) => {
+    const existing = get().globalParticipants.find((p) => p.id === id)
+    if (!existing) return
+    const now = new Date().toISOString()
+    set((state) => ({
+      globalParticipants: state.globalParticipants.map((p) =>
+        p.id === id
+          ? {
+              ...p,
+              registrationStatus: 'withdrawn',
+              withdrawnAt: now,
+              withdrawnRound: options?.roundNumber,
+              withdrawnReason: options?.reason,
+              updatedAt: now,
+            }
+          : p
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: options?.tournamentId,
+        action: 'participant_withdrawn',
+        entityType: 'participant',
+        entityId: id,
+        previousValue: existing.registrationStatus,
+        newValue: 'withdrawn',
+        reason: options?.reason,
+      },
+      options?.actor
+    )
+  },
+
+  reinstateParticipant: (id, options) => {
+    const existing = get().globalParticipants.find((p) => p.id === id)
+    if (!existing) return
+    const now = new Date().toISOString()
+    set((state) => ({
+      globalParticipants: state.globalParticipants.map((p) =>
+        p.id === id
+          ? {
+              ...p,
+              registrationStatus: 'registered',
+              withdrawnAt: undefined,
+              withdrawnRound: undefined,
+              withdrawnReason: undefined,
+              updatedAt: now,
+            }
+          : p
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        action: 'participant_reinstated',
+        entityType: 'participant',
+        entityId: id,
+        previousValue: existing.registrationStatus,
+        newValue: 'registered',
+        reason: options?.reason,
+      },
+      options?.actor
+    )
+  },
+
+  deleteParticipant: (id, options) => {
+    const existing = get().globalParticipants.find((p) => p.id === id)
+    set((state) => ({
+      globalParticipants: state.globalParticipants.filter((p) => p.id !== id),
+      globalPlayers: state.globalPlayers.filter((p) => p.id !== id),
+      workspaces: state.workspaces.map((ws) => ({
+        ...ws,
+        tournament: {
+          ...ws.tournament,
+          participantIds: (ws.tournament.participantIds || []).filter((pid) => pid !== id),
+        },
+      })),
+    }))
+    saveState()
+    if (existing) {
+      get().appendAuditLog(
+        {
+          action: 'participant_deleted',
+          entityType: 'participant',
+          entityId: id,
+          previousValue: { fullName: existing.fullName, studentId: existing.studentId },
+          reason: options?.reason,
+        },
+        options?.actor
+      )
+    }
+  },
+
+  checkInParticipant: (id, checkedIn, actor) => {
+    const now = new Date().toISOString()
+    set((state) => ({
+      globalParticipants: state.globalParticipants.map((p) =>
+        p.id === id
+          ? {
+              ...p,
+              checkedIn,
+              checkedInAt: checkedIn ? now : undefined,
+              updatedAt: now,
+            }
+          : p
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        action: checkedIn ? 'participant_checked_in' : 'participant_check_in_reverted',
+        entityType: 'participant',
+        entityId: id,
+        newValue: checkedIn,
+      },
+      actor
+    )
+  },
+
+  bulkCheckIn: (ids, checkedIn, actor) => {
+    const idSet = new Set(ids)
+    const now = new Date().toISOString()
+    set((state) => ({
+      globalParticipants: state.globalParticipants.map((p) =>
+        idSet.has(p.id)
+          ? {
+              ...p,
+              checkedIn,
+              checkedInAt: checkedIn ? now : undefined,
+              updatedAt: now,
+            }
+          : p
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        action: 'participants_bulk_check_in',
+        entityType: 'participant',
+        newValue: { count: ids.length, checkedIn },
+      },
+      actor
+    )
+  },
+
+  verifyParticipantEligibility: (id, status, note, actor) => {
+    const existing = get().globalParticipants.find((p) => p.id === id)
+    if (!existing) return
+    const now = new Date().toISOString()
+    set((state) => ({
+      globalParticipants: state.globalParticipants.map((p) =>
+        p.id === id
+          ? {
+              ...p,
+              eligibilityStatus: status,
+              eligibilityNote: note,
+              updatedAt: now,
+            }
+          : p
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        action: 'participant_eligibility_updated',
+        entityType: 'participant',
+        entityId: id,
+        previousValue: existing.eligibilityStatus,
+        newValue: status,
+        reason: note,
+      },
+      actor
+    )
+  },
+
+  assignParticipantsToTournament: (tournamentId, participantIds, actor) => {
+    const now = new Date().toISOString()
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) =>
+        ws.tournament.id === tournamentId
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                participantIds: Array.from(new Set(participantIds)),
+                updatedAt: now,
+              },
+            }
+          : ws
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId,
+        action: 'tournament_participants_updated',
+        entityType: 'tournament',
+        entityId: tournamentId,
+        newValue: { count: participantIds.length },
+      },
+      actor
+    )
+  },
+
+  addParticipantsToTournament: (tournamentId, participantIdsToAdd, actor) => {
+    const wsTarget = get().workspaces.find((ws) => ws.tournament.id === tournamentId)
+    if (!wsTarget || participantIdsToAdd.length === 0) return
+    const merged = Array.from(
+      new Set([...(wsTarget.tournament.participantIds || []), ...participantIdsToAdd])
+    )
+    get().assignParticipantsToTournament(tournamentId, merged, actor)
+  },
+
+  removeParticipantFromTournament: (tournamentId, participantId, actor) => {
+    const wsTarget = get().workspaces.find((ws) => ws.tournament.id === tournamentId)
+    if (!wsTarget) return
+    const now = new Date().toISOString()
+    const remaining = (wsTarget.tournament.participantIds || []).filter((pid) => pid !== participantId)
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) =>
+        ws.tournament.id === tournamentId
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                participantIds: remaining,
+                updatedAt: now,
+              },
+            }
+          : ws
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId,
+        action: 'tournament_participant_removed',
+        entityType: 'tournament',
+        entityId: tournamentId,
+        previousValue: { participantId },
+        newValue: { remainingCount: remaining.length },
+      },
+      actor
+    )
+  },
+
+  assignParticipantToTeam: (participantId, teamId, deskNumber) => {
+    const existingPt = get().globalParticipants.find((pt) => pt.id === participantId)
+    if (!existingPt) {
+      const existingPl = get().globalPlayers.find((pl) => pl.id === participantId)
+      if (!existingPl) return
+      get().updatePlayer(participantId, { teamId, deskNumber })
+      return
+    }
+    const now = new Date().toISOString()
+    set((state) => {
+      const hasPlayer = state.globalPlayers.some((pl) => pl.id === participantId)
+      const nextPlayers = hasPlayer
+        ? state.globalPlayers.map((pl) =>
+            pl.id === participantId ? { ...pl, teamId, deskNumber, name: existingPt.fullName } : pl
+          )
+        : [
+            ...state.globalPlayers,
+            {
+              id: existingPt.id,
+              teamId,
+              name: existingPt.fullName,
+              deskNumber,
+              rating: existingPt.rating,
+              gender: existingPt.gender,
+              createdAt: existingPt.createdAt || now,
+            },
+          ]
+      return {
+        globalParticipants: state.globalParticipants.map((pt) =>
+          pt.id === participantId ? { ...pt, teamId, deskNumber, updatedAt: now } : pt
+        ),
+        globalPlayers: nextPlayers,
+      }
+    })
+    saveState()
+  },
+
+  addTeamsToTournament: (tournamentId, teamIdsToAdd, actor) => {
+    const wsTarget = get().workspaces.find((ws) => ws.tournament.id === tournamentId)
+    if (!wsTarget || teamIdsToAdd.length === 0) return
+    const now = new Date().toISOString()
+    const merged = Array.from(new Set([...(wsTarget.tournament.teamIds || []), ...teamIdsToAdd]))
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) =>
+        ws.tournament.id === tournamentId
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                teamIds: merged,
+                updatedAt: now,
+              },
+            }
+          : ws
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId,
+        action: 'tournament_teams_updated',
+        entityType: 'team',
+        entityId: tournamentId,
+        newValue: { count: merged.length },
+      },
+      actor
+    )
+  },
+
+  removeTeamFromTournament: (tournamentId, teamId, actor) => {
+    const wsTarget = get().workspaces.find((ws) => ws.tournament.id === tournamentId)
+    if (!wsTarget) return
+    const now = new Date().toISOString()
+    const remaining = (wsTarget.tournament.teamIds || []).filter((tid) => tid !== teamId)
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) =>
+        ws.tournament.id === tournamentId
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                teamIds: remaining,
+                updatedAt: now,
+              },
+            }
+          : ws
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId,
+        action: 'tournament_team_removed',
+        entityType: 'team',
+        entityId: teamId,
+        newValue: { remainingCount: remaining.length },
+      },
+      actor
+    )
+  },
+
+  // ===========================================================================
+  // TEMPLATES
+  // ===========================================================================
+
+  saveTemplate: (preset) => {
+    const id = uuidv4()
+    const nextTemplate: TournamentPreset = {
+      ...preset,
+      id,
+      isBuiltIn: false,
+    }
+    set((state) => ({
+      savedTemplates: [...state.savedTemplates, nextTemplate],
+    }))
+    saveState()
+    return id
+  },
+
+  deleteTemplate: (id) => {
+    set((state) => ({
+      savedTemplates: state.savedTemplates.filter((t) => t.id !== id),
+    }))
     saveState()
   },
 
@@ -266,21 +1164,28 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   // WORKSPACE MANAGEMENT
   // ===========================================================================
 
-  createWorkspace: (data) => {
+  createWorkspace: (data, actor) => {
     const now = new Date().toISOString()
     const format = data.format || 'round_robin'
-    const swiss = format === 'swiss'
-      ? (data.swiss || getDefaultSwissConfig(data.teamIds.length))
-      : undefined
-    const roundRobinConfig = format === 'round_robin'
-      ? (data.roundRobinConfig || { cycles: 1 as const })
-      : undefined
-    const knockoutConfig = format === 'knockout'
-      ? (data.knockoutConfig || getDefaultKnockoutConfig())
-      : undefined
-    const customConfig = format === 'custom'
-      ? data.customConfig
-      : undefined
+    const tournamentType = data.tournamentType || 'team'
+    const entityCount =
+      tournamentType === 'individual'
+        ? (data.participantIds?.length || 0)
+        : data.teamIds.length
+
+    const swiss =
+      format === 'swiss'
+        ? data.swiss || getDefaultSwissConfig(entityCount)
+        : undefined
+    const roundRobinConfig =
+      format === 'round_robin'
+        ? data.roundRobinConfig || { cycles: 1 as const }
+        : undefined
+    const knockoutConfig =
+      format === 'knockout'
+        ? data.knockoutConfig || getDefaultKnockoutConfig()
+        : undefined
+    const customConfig = format === 'custom' ? data.customConfig : undefined
 
     const tournament: Tournament = {
       id: uuidv4(),
@@ -290,11 +1195,20 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       arbiter: data.arbiter,
       organization: data.organization,
       date: data.date,
+      tournamentType,
+      brandingTemplate:
+        data.brandingTemplate ||
+        (data.regulations?.presetId === 'presidents_cup_2026' ||
+        (data.organization || '').toLowerCase().includes('narxoz')
+          ? 'narxoz'
+          : 'curius'),
       format,
-      status: 'draft' as TournamentStatus,
+      status: 'draft',
       rankingMode: data.rankingMode,
       colorMode: data.colorMode,
-      teamIds: data.teamIds,
+      language: data.language,
+      teamIds: data.teamIds || [],
+      participantIds: data.participantIds || [],
       rounds: [],
       currentRoundIndex: 0,
       liveRoundIndex: 0,
@@ -302,6 +1216,9 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       roundRobinConfig,
       knockoutConfig,
       customConfig,
+      regulations: data.regulations,
+      blackHandicapEnabled: data.blackHandicapEnabled,
+      blackHandicapValue: data.blackHandicapValue,
       createdAt: now,
       updatedAt: now,
     }
@@ -316,32 +1233,73 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       activeWorkspaceId: tournament.id,
     }))
     saveState()
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('curius-active-workspace', tournament.id)
+    }
+
+    get().appendAuditLog(
+      {
+        tournamentId: tournament.id,
+        action: 'tournament_created',
+        entityType: 'tournament',
+        entityId: tournament.id,
+        newValue: { name: tournament.name, format: tournament.format, type: tournament.tournamentType },
+      },
+      actor
+    )
+
     return tournament.id
   },
 
   enterWorkspace: (tournamentId) => {
     set({ activeWorkspaceId: tournamentId })
-    localStorage.setItem('curius-active-workspace', tournamentId)
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('curius-active-workspace', tournamentId)
+    }
   },
 
   exitWorkspace: () => {
     set({ activeWorkspaceId: null })
-    localStorage.removeItem('curius-active-workspace')
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('curius-active-workspace')
+    }
   },
 
-  closeWorkspace: (tournamentId) => {
+  closeWorkspace: (tournamentId, actor) => {
+    const existing = get().workspaces.find((ws) => ws.tournament.id === tournamentId)
+    if (existing) {
+      get().createRecoverySnapshot(`Before deleting "${existing.tournament.name}"`)
+    }
+    const wasActive = get().activeWorkspaceId === tournamentId
     set((state) => ({
       workspaces: state.workspaces.filter((ws) => ws.tournament.id !== tournamentId),
-      activeWorkspaceId:
-        state.activeWorkspaceId === tournamentId ? null : state.activeWorkspaceId,
+      activeWorkspaceId: wasActive ? null : state.activeWorkspaceId,
     }))
+    if (wasActive && typeof localStorage !== 'undefined') {
+      localStorage.removeItem('curius-active-workspace')
+    }
     saveState()
+    if (existing) {
+      get().appendAuditLog(
+        {
+          tournamentId,
+          action: 'tournament_deleted',
+          entityType: 'tournament',
+          entityId: tournamentId,
+          previousValue: { name: existing.tournament.name },
+        },
+        actor
+      )
+    }
   },
 
-  updateWorkspaceTournament: (tournamentId, data) => {
-    // Guard: block config changes if tournament is running or completed
+  updateWorkspaceTournament: (tournamentId, data, options) => {
     const workspace = get().workspaces.find((ws) => ws.tournament.id === tournamentId)
-    if (workspace && (workspace.tournament.status === 'running' || workspace.tournament.status === 'completed')) {
+    if (
+      workspace &&
+      !options?.allowWhenRunning &&
+      (workspace.tournament.status === 'running' || workspace.tournament.status === 'completed')
+    ) {
       console.warn('Cannot modify tournament config while running or completed')
       return
     }
@@ -350,17 +1308,28 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === tournamentId
           ? {
-            ...ws,
-            tournament: {
-              ...ws.tournament,
-              ...data,
-              updatedAt: new Date().toISOString(),
-            },
-          }
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                ...data,
+                updatedAt: new Date().toISOString(),
+              },
+            }
           : ws
       ),
     }))
     saveState()
+    get().appendAuditLog(
+      {
+        tournamentId,
+        action: 'tournament_updated',
+        entityType: 'tournament',
+        entityId: tournamentId,
+        newValue: data,
+        reason: options?.reason,
+      },
+      options?.actor
+    )
   },
 
   // ===========================================================================
@@ -378,7 +1347,6 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     const players = get().getWorkspacePlayers(activeWorkspaceId)
     if (teams.length < 2) return
 
-    // Guard: block if already running or completed
     if (workspace.tournament.status === 'running' && workspace.tournament.rounds.length > 0) {
       console.warn('Cannot regenerate rounds while tournament is running with existing rounds')
       return
@@ -390,13 +1358,11 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 
     const colorMode = workspace.tournament.colorMode || 'alternating'
 
-    // Swiss tournaments generate rounds one at a time
     if (workspace.tournament.format === 'swiss') {
       get().generateNextSwissRound()
       return
     }
 
-    // Knockout: generate full bracket
     if (workspace.tournament.format === 'knockout') {
       const config = workspace.tournament.knockoutConfig || getDefaultKnockoutConfig()
       const generator = config.doubleElim ? generateDoubleElimBracket : generateSingleElimBracket
@@ -405,7 +1371,16 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       set((state) => ({
         workspaces: state.workspaces.map((ws) =>
           ws.tournament.id === activeWorkspaceId
-            ? { ...ws, tournament: { ...ws.tournament, rounds: knockoutRounds, bracketData, currentRoundIndex: 0, status: 'running' as TournamentStatus } }
+            ? {
+                ...ws,
+                tournament: {
+                  ...ws.tournament,
+                  rounds: knockoutRounds,
+                  bracketData,
+                  currentRoundIndex: 0,
+                  status: 'running',
+                },
+              }
             : ws
         ),
       }))
@@ -413,7 +1388,6 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       return
     }
 
-    // Custom: validate and create from config
     if (workspace.tournament.format === 'custom' && workspace.tournament.customConfig) {
       const { rounds: customRounds } = createCustomRounds(
         workspace.tournament.customConfig.roundDefinitions,
@@ -425,7 +1399,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       set((state) => ({
         workspaces: state.workspaces.map((ws) =>
           ws.tournament.id === activeWorkspaceId
-            ? { ...ws, tournament: { ...ws.tournament, rounds: customRounds, currentRoundIndex: 0, status: 'running' as TournamentStatus } }
+            ? {
+                ...ws,
+                tournament: {
+                  ...ws.tournament,
+                  rounds: customRounds,
+                  currentRoundIndex: 0,
+                  status: 'running',
+                },
+              }
             : ws
         ),
       }))
@@ -433,14 +1415,21 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       return
     }
 
-    // Round Robin: generate all rounds at once
     const cycles = workspace.tournament.roundRobinConfig?.cycles || 1
     const rounds = generateRounds(teams, players, colorMode, cycles)
 
     set((state) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
-          ? { ...ws, tournament: { ...ws.tournament, rounds, currentRoundIndex: 0, status: 'running' as TournamentStatus } }
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds,
+                currentRoundIndex: 0,
+                status: 'running',
+              },
+            }
           : ws
       ),
     }))
@@ -472,41 +1461,440 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
 
     const { round, warnings } = result
+    round.status = 'generated'
 
     set((state) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-            ...ws,
-            tournament: {
-              ...ws.tournament,
-              rounds: [...ws.tournament.rounds, round],
-              currentRoundIndex: ws.tournament.rounds.length,
-              status: 'running' as TournamentStatus,
-            },
-          }
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds: [...ws.tournament.rounds, round],
+                currentRoundIndex: ws.tournament.rounds.length,
+                liveRoundIndex: ws.tournament.rounds.length,
+                status: 'running',
+              },
+            }
           : ws
       ),
     }))
     saveState()
 
-    const warningMessages = (warnings || []).map((w: any) => typeof w === 'string' ? w : w.message)
+    const warningMessages = (warnings || []).map((w: any) =>
+      typeof w === 'string' ? w : w.message
+    )
 
-    return { success: true, warnings: warningMessages.length > 0 ? warningMessages : undefined }
+    return {
+      success: true,
+      warnings: warningMessages.length > 0 ? warningMessages : undefined,
+    }
   },
 
-  clearRounds: () => {
+  generateNextIndividualRound: (options) => {
     const { activeWorkspaceId } = get()
-    if (!activeWorkspaceId) return
+    if (!activeWorkspaceId) return { success: false, error: 'No active workspace' }
+
+    const workspace = get().getActiveWorkspace()
+    if (!workspace) return { success: false, error: 'Workspace not found' }
+
+    const participants = get().getWorkspaceParticipants(activeWorkspaceId)
+    const result = generateNextIndividualSwissRound(workspace.tournament, participants, {
+      allowIncompletePreviousRound: options?.allowIncompletePreviousRound,
+      allowForcedRematch: options?.allowForcedRematch,
+    })
+
+    if ('error' in result) {
+      return {
+        success: false,
+        error: result.error,
+        warnings: result.warnings?.map((w) => w.message),
+      }
+    }
+
+    const { round, warnings } = result
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) =>
+        ws.tournament.id === activeWorkspaceId
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds: [...ws.tournament.rounds, round],
+                currentRoundIndex: ws.tournament.rounds.length,
+                liveRoundIndex: ws.tournament.rounds.length,
+                status: 'running',
+                updatedAt: new Date().toISOString(),
+              },
+            }
+          : ws
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: activeWorkspaceId,
+        action: 'individual_swiss_round_generated',
+        entityType: 'round',
+        entityId: round.id,
+        newValue: {
+          roundNumber: round.roundNumber,
+          matchesCount: round.matches.length,
+          allowIncompleteOverride: Boolean(options?.allowIncompletePreviousRound),
+          allowRematchOverride: Boolean(options?.allowForcedRematch),
+        },
+      },
+      options?.actor
+    )
+
+    const warningMessages = (warnings || []).map((w) => w.message)
+    return {
+      success: true,
+      warnings: warningMessages.length > 0 ? warningMessages : undefined,
+    }
+  },
+
+  generateIndividualNonSwissRounds: (actor) => {
+    const { activeWorkspaceId } = get()
+    if (!activeWorkspaceId) return { success: false, error: 'No active workspace' }
+    const workspace = get().getActiveWorkspace()
+    if (!workspace) return { success: false, error: 'Workspace not found' }
+
+    const participants = get().getWorkspaceParticipants(activeWorkspaceId)
+    if (participants.length < 2) {
+      return { success: false, error: 'At least 2 eligible participants are required.' }
+    }
+
+    let rounds: Round[] = []
+    if (workspace.tournament.format === 'round_robin') {
+      rounds = generateIndividualRoundRobinRounds(
+        participants,
+        workspace.tournament.roundRobinConfig?.cycles || 1
+      )
+    } else if (workspace.tournament.format === 'knockout') {
+      rounds = generateIndividualKnockoutRounds(
+        participants,
+        workspace.tournament.knockoutConfig || getDefaultKnockoutConfig()
+      )
+    } else {
+      return { success: false, error: 'Unsupported individual non-Swiss format.' }
+    }
 
     set((state) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
-          ? { ...ws, tournament: { ...ws.tournament, rounds: [], currentRoundIndex: 0 } }
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds,
+                currentRoundIndex: 0,
+                status: 'running',
+                updatedAt: new Date().toISOString(),
+              },
+            }
           : ws
       ),
     }))
     saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: activeWorkspaceId,
+        action: 'individual_rounds_generated',
+        entityType: 'round',
+        newValue: { format: workspace.tournament.format, roundsCount: rounds.length },
+      },
+      actor
+    )
+    return { success: true }
+  },
+
+  setRoundStatus: (roundId, status, options) => {
+    const { activeWorkspaceId } = get()
+    if (!activeWorkspaceId) return
+    const now = new Date().toISOString()
+
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) =>
+        ws.tournament.id === activeWorkspaceId
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds: ws.tournament.rounds.map((r) => {
+                  if (r.id !== roundId) return r
+                  return {
+                    ...r,
+                    status,
+                    publishedAt: status === 'published' ? now : r.publishedAt,
+                    startTime: status === 'in_progress' && !r.startTime ? now : r.startTime,
+                    completedAt: status === 'completed' ? now : r.completedAt,
+                    isLocked: status === 'completed' ? true : status === 'in_progress' ? false : r.isLocked,
+                  }
+                }),
+                updatedAt: now,
+              },
+            }
+          : ws
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: activeWorkspaceId,
+        action: `round_status_${status}`,
+        entityType: 'round',
+        entityId: roundId,
+        newValue: status,
+        reason: options?.reason,
+      },
+      options?.actor
+    )
+  },
+
+  publishRound: (roundId, actor) => {
+    get().setRoundStatus(roundId, 'published', { actor })
+  },
+
+  cancelUnpublishedRound: (roundId, actor) => {
+    const { activeWorkspaceId } = get()
+    if (!activeWorkspaceId) return false
+    const ws = get().getActiveWorkspace()
+    if (!ws) return false
+    const target = ws.tournament.rounds.find((r) => r.id === roundId)
+    if (!target) return false
+    if (target.status && target.status !== 'draft' && target.status !== 'generated') {
+      return false
+    }
+
+    set((state) => ({
+      workspaces: state.workspaces.map((w) =>
+        w.tournament.id === activeWorkspaceId
+          ? {
+              ...w,
+              tournament: {
+                ...w.tournament,
+                rounds: w.tournament.rounds.filter((r) => r.id !== roundId),
+                currentRoundIndex: Math.max(0, w.tournament.rounds.length - 2),
+                liveRoundIndex: Math.max(0, w.tournament.rounds.length - 2),
+                updatedAt: new Date().toISOString(),
+              },
+            }
+          : w
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: activeWorkspaceId,
+        action: 'unpublished_round_cancelled',
+        entityType: 'round',
+        entityId: roundId,
+        previousValue: { roundNumber: target.roundNumber },
+      },
+      actor
+    )
+    return true
+  },
+
+  rollbackLastRound: (reason, actor) => {
+    const { activeWorkspaceId } = get()
+    if (!activeWorkspaceId) return false
+    const ws = get().getActiveWorkspace()
+    if (!ws || ws.tournament.rounds.length === 0) return false
+    const lastRound = ws.tournament.rounds[ws.tournament.rounds.length - 1]
+    get().createRecoverySnapshot(`Before rolling back Round ${lastRound.roundNumber}`)
+
+    set((state) => ({
+      workspaces: state.workspaces.map((w) =>
+        w.tournament.id === activeWorkspaceId
+          ? {
+              ...w,
+              tournament: {
+                ...w.tournament,
+                rounds: w.tournament.rounds.slice(0, -1),
+                currentRoundIndex: Math.max(0, w.tournament.rounds.length - 2),
+                liveRoundIndex: Math.max(0, w.tournament.rounds.length - 2),
+                updatedAt: new Date().toISOString(),
+              },
+            }
+          : w
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: activeWorkspaceId,
+        action: 'round_rolled_back',
+        entityType: 'round',
+        entityId: lastRound.id,
+        previousValue: { roundNumber: lastRound.roundNumber },
+        reason,
+      },
+      actor
+    )
+    return true
+  },
+
+  overridePairing: (roundId, matchIndex, whiteParticipantId, blackParticipantId, reason, actor) => {
+    const { activeWorkspaceId } = get()
+    if (!activeWorkspaceId) return
+    const now = new Date().toISOString()
+    let prevPairing: { white: string; black: string | null } | null = null
+
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) =>
+        ws.tournament.id === activeWorkspaceId
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds: ws.tournament.rounds.map((r) => {
+                  if (r.id !== roundId) return r
+                  const nextMatches = r.matches.map((m, idx) => {
+                    if (idx !== matchIndex) return m
+                    prevPairing = { white: m.homeTeamId, black: m.awayTeamId }
+                    const isBye = blackParticipantId === null
+                    return {
+                      ...m,
+                      homeTeamId: whiteParticipantId,
+                      awayTeamId: blackParticipantId,
+                      arbiterNote: reason,
+                      games: [
+                        {
+                          id: m.games[0]?.id || uuidv4(),
+                          matchId: m.id,
+                          deskNumber: m.boardNumber || idx + 1,
+                          whitePlayerId: whiteParticipantId,
+                          blackPlayerId: blackParticipantId || 'BYE',
+                          result: isBye ? ('BYE' as const) : null,
+                          arbiterNote: reason,
+                        },
+                      ],
+                    }
+                  })
+                  return {
+                    ...r,
+                    matches: nextMatches,
+                    manualOverridesCount: (r.manualOverridesCount || 0) + 1,
+                  }
+                }),
+                updatedAt: now,
+              },
+            }
+          : ws
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: activeWorkspaceId,
+        action: 'pairing_manual_override',
+        entityType: 'pairing',
+        entityId: roundId,
+        previousValue: prevPairing,
+        newValue: { white: whiteParticipantId, black: blackParticipantId, matchIndex },
+        reason,
+      },
+      actor
+    )
+  },
+
+  importRoundPairings: (round, actor) => {
+    const { activeWorkspaceId } = get()
+    if (!activeWorkspaceId) return
+    const now = new Date().toISOString()
+
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) =>
+        ws.tournament.id === activeWorkspaceId
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds: [...ws.tournament.rounds, round],
+                currentRoundIndex: ws.tournament.rounds.length,
+                liveRoundIndex: ws.tournament.rounds.length,
+                status: 'running',
+                updatedAt: now,
+              },
+            }
+          : ws
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: activeWorkspaceId,
+        action: 'round_pairings_imported',
+        entityType: 'pairing',
+        entityId: round.id,
+        newValue: { roundNumber: round.roundNumber, matches: round.matches.length },
+      },
+      actor
+    )
+  },
+
+  recordDrawingOfLots: (tournamentId, decision, actor) => {
+    const now = new Date().toISOString()
+    const resolvedActor = actor || getCurrentSessionActor()
+    const entry: DrawingOfLotsDecision = {
+      ...decision,
+      id: uuidv4(),
+      recordedBy: decision.recordedBy || resolvedActor.userName,
+      recordedAt: now,
+    }
+
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) => {
+        if (ws.tournament.id !== tournamentId || !ws.tournament.swiss) return ws
+        return {
+          ...ws,
+          tournament: {
+            ...ws.tournament,
+            swiss: {
+              ...ws.tournament.swiss,
+              drawingOfLots: [...(ws.tournament.swiss.drawingOfLots || []), entry],
+            },
+            updatedAt: now,
+          },
+        }
+      }),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId,
+        action: 'drawing_of_lots_recorded',
+        entityType: 'tiebreak',
+        newValue: entry,
+        reason: decision.note,
+      },
+      resolvedActor
+    )
+  },
+
+  clearRounds: (actor) => {
+    const { activeWorkspaceId } = get()
+    if (!activeWorkspaceId) return
+    get().createRecoverySnapshot('Before clearing rounds')
+
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) =>
+        ws.tournament.id === activeWorkspaceId
+          ? { ...ws, tournament: { ...ws.tournament, rounds: [], currentRoundIndex: 0, liveRoundIndex: 0 } }
+          : ws
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: activeWorkspaceId,
+        action: 'rounds_cleared',
+        entityType: 'round',
+      },
+      actor
+    )
   },
 
   setCurrentRound: (index) => {
@@ -552,77 +1940,128 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     }
   },
 
-  enterResult: (gameId, result) => {
+  enterResult: (gameId, result, options) => {
     const { activeWorkspaceId } = get()
     if (!activeWorkspaceId) return
 
-    // Guard: only allow result entry when tournament is running
     const workspace = get().getActiveWorkspace()
-    if (workspace && workspace.tournament.status !== 'running' && workspace.tournament.status !== 'draft') {
+    if (
+      workspace &&
+      workspace.tournament.status !== 'running' &&
+      workspace.tournament.status !== 'draft' &&
+      workspace.tournament.status !== 'paused'
+    ) {
       console.warn('Cannot enter results: tournament is not running')
       return
     }
+
+    const actor = options?.actor || getCurrentSessionActor()
+    const now = new Date().toISOString()
+    let previousResult: GameResult | null = null
 
     set((state) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-            ...ws,
-            tournament: {
-              ...ws.tournament,
-              rounds: ws.tournament.rounds.map((round) => ({
-                ...round,
-                matches: round.matches.map((match) => ({
-                  ...match,
-                  games: match.games.map((game) =>
-                    game.id === gameId ? { ...game, result } : game
-                  ),
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds: ws.tournament.rounds.map((round) => ({
+                  ...round,
+                  matches: round.matches.map((match) => ({
+                    ...match,
+                    games: match.games.map((game) => {
+                      if (game.id !== gameId) return game
+                      previousResult = game.result
+                      const history = [...(game.correctionHistory || [])]
+                      if (game.result !== null && game.result !== result) {
+                        history.push({
+                          id: uuidv4(),
+                          previousResult: game.result,
+                          newResult: result,
+                          changedBy: actor.userName,
+                          changedAt: now,
+                          reason: options?.reason,
+                        })
+                      }
+                      return {
+                        ...game,
+                        result,
+                        enteredBy: actor.userName,
+                        enteredAt: now,
+                        verified: options?.verified ?? game.verified ?? false,
+                        arbiterNote: options?.note ?? game.arbiterNote,
+                        correctionHistory: history,
+                      }
+                    }),
+                  })),
                 })),
-              })),
-            },
-          }
+                updatedAt: now,
+              },
+            }
           : ws
       ),
     }))
     saveState()
 
+    if (previousResult !== result) {
+      get().appendAuditLog(
+        {
+          tournamentId: activeWorkspaceId,
+          action: previousResult !== null ? 'result_corrected' : 'result_entered',
+          entityType: 'game_result',
+          entityId: gameId,
+          previousValue: previousResult,
+          newValue: result,
+          reason: options?.reason || options?.note,
+        },
+        actor
+      )
+    }
+
     // === KNOCKOUT BRACKET ADVANCEMENT ===
-    // After entering a result, check if the match is fully completed in a knockout tournament
-    // If so, automatically advance the winner to the next round
     const updatedWorkspace = get().getActiveWorkspace()
-    if (updatedWorkspace && updatedWorkspace.tournament.format === 'knockout' && updatedWorkspace.tournament.bracketData) {
+    if (
+      updatedWorkspace &&
+      updatedWorkspace.tournament.format === 'knockout' &&
+      updatedWorkspace.tournament.bracketData
+    ) {
       const tournament = updatedWorkspace.tournament
       const allPlayers = get().getWorkspacePlayers(activeWorkspaceId)
-      const playerTeamMap = new Map(allPlayers.map(p => [p.id, p.teamId]))
+      const playerTeamMap = new Map(allPlayers.map((p) => [p.id, p.teamId]))
 
-      // Find the match that contains this game
       for (const round of tournament.rounds) {
         for (const match of round.matches) {
-          const game = match.games.find(g => g.id === gameId)
-          if (game && match.awayTeamId && match.awayTeamId !== '_pending' && match.homeTeamId !== '_pending') {
-            // Check if ALL games in this match have results
-            const allCompleted = match.games.length > 0 && match.games.every(g => g.result !== null)
+          const game = match.games.find((g) => g.id === gameId)
+          if (
+            game &&
+            match.awayTeamId &&
+            match.awayTeamId !== '_pending' &&
+            match.homeTeamId !== '_pending'
+          ) {
+            const allCompleted =
+              match.games.length > 0 && match.games.every((g) => isResolvedResult(g.result))
             if (allCompleted) {
-              // Calculate match result
               let homePoints = 0
               let awayPoints = 0
               for (const g of match.games) {
                 if (!g.result) continue
                 const whiteTeamId = playerTeamMap.get(g.whitePlayerId)
                 const isHomeWhite = whiteTeamId === match.homeTeamId
-                if (g.result === '1-0') {
-                  if (isHomeWhite) homePoints += 1; else awayPoints += 1
-                } else if (g.result === '0-1') {
-                  if (isHomeWhite) awayPoints += 1; else homePoints += 1
+                const wp = getWhitePoints(g.result)
+                const bp = getBlackPoints(g.result)
+                if (isHomeWhite) {
+                  homePoints += wp
+                  awayPoints += bp
                 } else {
-                  homePoints += 0.5; awayPoints += 0.5
+                  awayPoints += wp
+                  homePoints += bp
                 }
               }
 
               const winnerId = homePoints >= awayPoints ? match.homeTeamId : match.awayTeamId
               const loserId = homePoints >= awayPoints ? match.awayTeamId : match.homeTeamId
 
-              // Resolve bracket advancement
               const advResult = resolveBracketAdvancement(
                 tournament.rounds,
                 tournament.bracketData!,
@@ -633,18 +2072,17 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
                 tournament.colorMode || 'alternating'
               )
 
-              // Update store with advanced bracket
               set((state) => ({
                 workspaces: state.workspaces.map((ws) =>
                   ws.tournament.id === activeWorkspaceId
                     ? {
-                      ...ws,
-                      tournament: {
-                        ...ws.tournament,
-                        rounds: advResult.rounds,
-                        bracketData: advResult.bracketData,
-                      },
-                    }
+                        ...ws,
+                        tournament: {
+                          ...ws.tournament,
+                          rounds: advResult.rounds,
+                          bracketData: advResult.bracketData,
+                        },
+                      }
                     : ws
                 ),
               }))
@@ -655,10 +2093,140 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         }
       }
     }
-
   },
 
-  lockRound: (roundId) => {
+  verifyGameResult: (gameId, verified, actor) => {
+    const { activeWorkspaceId } = get()
+    if (!activeWorkspaceId) return
+    const resolvedActor = actor || getCurrentSessionActor()
+    const now = new Date().toISOString()
+
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) =>
+        ws.tournament.id === activeWorkspaceId
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds: ws.tournament.rounds.map((r) => ({
+                  ...r,
+                  matches: r.matches.map((m) => ({
+                    ...m,
+                    games: m.games.map((g) =>
+                      g.id === gameId
+                        ? {
+                            ...g,
+                            verified,
+                            verifiedBy: verified ? resolvedActor.userName : undefined,
+                            verifiedAt: verified ? now : undefined,
+                          }
+                        : g
+                    ),
+                  })),
+                })),
+              },
+            }
+          : ws
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: activeWorkspaceId,
+        action: verified ? 'result_verified' : 'result_unverified',
+        entityType: 'game_result',
+        entityId: gameId,
+        newValue: verified,
+      },
+      resolvedActor
+    )
+  },
+
+  bulkVerifyRoundResults: (roundId, actor) => {
+    const { activeWorkspaceId } = get()
+    if (!activeWorkspaceId) return
+    const resolvedActor = actor || getCurrentSessionActor()
+    const now = new Date().toISOString()
+
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) =>
+        ws.tournament.id === activeWorkspaceId
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds: ws.tournament.rounds.map((r) =>
+                  r.id === roundId
+                    ? {
+                        ...r,
+                        matches: r.matches.map((m) => ({
+                          ...m,
+                          games: m.games.map((g) =>
+                            isResolvedResult(g.result)
+                              ? {
+                                  ...g,
+                                  verified: true,
+                                  verifiedBy: resolvedActor.userName,
+                                  verifiedAt: now,
+                                }
+                              : g
+                          ),
+                        })),
+                      }
+                    : r
+                ),
+              },
+            }
+          : ws
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: activeWorkspaceId,
+        action: 'round_results_bulk_verified',
+        entityType: 'round',
+        entityId: roundId,
+      },
+      resolvedActor
+    )
+  },
+
+  lockRound: (roundId, actor) => {
+    const { activeWorkspaceId } = get()
+    if (!activeWorkspaceId) return
+    const now = new Date().toISOString()
+
+    set((state) => ({
+      workspaces: state.workspaces.map((ws) =>
+        ws.tournament.id === activeWorkspaceId
+          ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds: ws.tournament.rounds.map((r) =>
+                  r.id === roundId
+                    ? { ...r, isLocked: true, status: 'completed', completedAt: now }
+                    : r
+                ),
+              },
+            }
+          : ws
+      ),
+    }))
+    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: activeWorkspaceId,
+        action: 'round_locked',
+        entityType: 'round',
+        entityId: roundId,
+      },
+      actor
+    )
+  },
+
+  unlockRound: (roundId, actor, reason) => {
     const { activeWorkspaceId } = get()
     if (!activeWorkspaceId) return
 
@@ -666,57 +2234,47 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-            ...ws,
-            tournament: {
-              ...ws.tournament,
-              rounds: ws.tournament.rounds.map((r) =>
-                r.id === roundId ? { ...r, isLocked: true } : r
-              ),
-            },
-          }
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds: ws.tournament.rounds.map((r) =>
+                  r.id === roundId
+                    ? { ...r, isLocked: false, status: 'in_progress' }
+                    : r
+                ),
+              },
+            }
           : ws
       ),
     }))
     saveState()
-  },
-
-  unlockRound: (roundId) => {
-    const { activeWorkspaceId } = get()
-    if (!activeWorkspaceId) return
-
-    set((state) => ({
-      workspaces: state.workspaces.map((ws) =>
-        ws.tournament.id === activeWorkspaceId
-          ? {
-            ...ws,
-            tournament: {
-              ...ws.tournament,
-              rounds: ws.tournament.rounds.map((r) =>
-                r.id === roundId ? { ...r, isLocked: false } : r
-              ),
-            },
-          }
-          : ws
-      ),
-    }))
-    saveState()
+    get().appendAuditLog(
+      {
+        tournamentId: activeWorkspaceId,
+        action: 'round_unlocked',
+        entityType: 'round',
+        entityId: roundId,
+        reason,
+      },
+      actor
+    )
   },
 
   // ===========================================================================
   // TOURNAMENT STATUS (STATE MACHINE)
   // ===========================================================================
 
-  setTournamentStatus: (tournamentId, status) => {
+  setTournamentStatus: (tournamentId, status, options) => {
     const workspace = get().workspaces.find((ws) => ws.tournament.id === tournamentId)
     if (!workspace) return false
 
     const current = workspace.tournament.status || 'draft'
 
-    // Valid transitions: draft→ready, ready→running, running→completed, completed→running (reset)
     const validTransitions: Record<string, string[]> = {
-      draft: ['ready'],
+      draft: ['ready', 'running'],
       ready: ['draft', 'running'],
-      running: ['completed'],
+      running: ['paused', 'completed'],
+      paused: ['running', 'completed'],
       completed: ['running'],
     }
 
@@ -729,22 +2287,34 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === tournamentId
           ? {
-            ...ws,
-            tournament: {
-              ...ws.tournament,
-              status,
-              updatedAt: new Date().toISOString(),
-            },
-          }
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                status,
+                updatedAt: new Date().toISOString(),
+              },
+            }
           : ws
       ),
     }))
     saveState()
+    get().appendAuditLog(
+      {
+        tournamentId,
+        action: 'tournament_status_changed',
+        entityType: 'tournament',
+        entityId: tournamentId,
+        previousValue: current,
+        newValue: status,
+        reason: options?.reason,
+      },
+      options?.actor
+    )
     return true
   },
 
   // ===========================================================================
-  // WARNINGS (EPHEMERAL)
+  // WARNINGS & UI ACTIONS
   // ===========================================================================
 
   addWarning: (message) => {
@@ -755,14 +2325,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     set({ warnings: [] })
   },
 
-  // ===========================================================================
-  // UI ACTIONS
-  // ===========================================================================
-
   setTheme: (theme) => {
     set({ theme })
-    document.documentElement.setAttribute('data-theme', theme)
-    localStorage.setItem('curius-theme', theme)
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', theme)
+      document.documentElement.style.backgroundColor = theme === 'light' ? '#f5f0eb' : '#0d0d14'
+    }
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('curius-theme', theme)
+    }
   },
 
   toggleTheme: () => {
@@ -771,16 +2342,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   setLanguage: (language) => {
+    setI18nLanguage(language)
     set({ language })
-    localStorage.setItem('curius-language', language)
-    // i18n module will sync on next init/import
-    // We use localStorage as source of truth, and i18n module reads from it
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('curius-language', language)
+    }
   },
 
   toggleSidebar: () => {
     set((state) => {
       const newValue = !state.sidebarCollapsed
-      localStorage.setItem('curius-sidebar', newValue ? '1' : '0')
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('curius-sidebar', newValue ? '1' : '0')
+      }
       return { sidebarCollapsed: newValue }
     })
   },
@@ -816,6 +2390,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
     return get().globalPlayers.filter((p) => teamIds.has(p.teamId))
   },
 
+  getWorkspaceParticipants: (tournamentId) => {
+    const { globalParticipants, workspaces } = get()
+    const workspace = workspaces.find((ws) => ws.tournament.id === tournamentId)
+    if (!workspace) return []
+    const ids = new Set(workspace.tournament.participantIds || [])
+    return globalParticipants.filter((p) => ids.has(p.id))
+  },
+
   isInTournamentContext: () => {
     return get().activeWorkspaceId !== null
   },
@@ -825,12 +2407,16 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 // PERSISTENCE — localStorage only
 // ============================================================================
 
-function saveState() {
+export function saveState() {
+  if (typeof localStorage === 'undefined') return
   const state = useWorkspaceStore.getState()
   const toSave = {
-    _version: STORAGE_VERSION,
+    _version: CURRENT_STORAGE_VERSION,
     globalTeams: state.globalTeams,
     globalPlayers: state.globalPlayers,
+    globalParticipants: state.globalParticipants,
+    savedTemplates: state.savedTemplates,
+    auditLog: state.auditLog,
     workspaces: state.workspaces,
     theme: state.theme,
     language: state.language,
@@ -838,7 +2424,7 @@ function saveState() {
 
   try {
     const jsonData = JSON.stringify(toSave, null, 2)
-    localStorage.setItem('curius-workspace-state', jsonData)
+    localStorage.setItem(STORAGE_KEY, jsonData)
   } catch (error) {
     console.error('Save error:', error)
   }

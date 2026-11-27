@@ -1,0 +1,616 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { QRCodeCanvas, QRCodeSVG } from 'qrcode.react'
+import { AlertTriangle, Check, Copy, Download, ExternalLink, QrCode, Wifi } from 'lucide-react'
+import { useTranslation } from '../../i18n'
+import {
+  buildPublicSpectatorRoster,
+  buildSpectatorRelativePath,
+  buildSpectatorUrl,
+  fetchPublicRelayInfo,
+  getSavedPublicOrigin,
+  publishPublicRosterSnapshot,
+  resolvePublicSpectatorOrigin,
+  savePublicOrigin,
+  type PublicRelayInfo,
+} from '../../lib/spectatorDisplay'
+import type { Participant, Player, Team, Tournament } from '../../types'
+
+interface QrCodeSvgProps {
+  value: string
+  size?: number
+  label?: string
+  fgColor?: string
+  bgColor?: string
+  className?: string
+  testId?: string
+}
+
+/**
+ * Production QR Code SVG powered by `qrcode.react` (ISO/IEC 18004 compliant, EC Level M, 4-module quiet zone).
+ */
+export const QrCodeSvg: React.FC<QrCodeSvgProps> = ({
+  value,
+  size = 148,
+  label = 'QR Code',
+  fgColor = '#0f172a',
+  bgColor = '#ffffff',
+  className = '',
+  testId = 'qr-code-svg',
+}) => {
+  if (!value) return null
+
+  return (
+    <QRCodeSVG
+      value={value}
+      size={size}
+      level="M"
+      marginSize={4}
+      fgColor={fgColor}
+      bgColor={bgColor}
+      title={label}
+      data-testid={testId}
+      data-qr-value={value}
+      className={className}
+      style={{
+        display: 'block',
+        borderRadius: 10,
+      }}
+    />
+  )
+}
+
+export function triggerFileDownload(blobOrDataUrl: Blob | string, filename: string) {
+  const url = typeof blobOrDataUrl === 'string' ? blobOrDataUrl : URL.createObjectURL(blobOrDataUrl)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  if (typeof blobOrDataUrl !== 'string') {
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+}
+
+export function serializeSvgElement(svgEl: SVGSVGElement): string {
+  const clone = svgEl.cloneNode(true) as SVGSVGElement
+  if (!clone.getAttribute('xmlns')) {
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+  }
+  const xml = new XMLSerializer().serializeToString(clone)
+  return `<?xml version="1.0" encoding="UTF-8"?>\n${xml}`
+}
+
+interface PublicQrSharePanelProps {
+  tournament: Tournament
+  participants: Participant[]
+  teams: Team[]
+  players: Player[]
+  playerId?: string | null
+  accentHex: string
+  qrSize?: number
+  compact?: boolean
+  variant?: 'banner' | 'sidebar'
+}
+
+/**
+ * Full QR sharing panel for tournament screens & dashboard:
+ * - Resolves non-localhost LAN/public origin via /api/public-info or saved setting
+ * - Syncs PII-stripped public snapshots to the LAN relay and provides portable offline fallback
+ * - Supports high-res 512px PNG and vector SVG downloads
+ */
+export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
+  tournament,
+  participants,
+  teams,
+  players,
+  playerId = null,
+  accentHex,
+  qrSize = 112,
+  compact = false,
+  variant = 'banner',
+}) => {
+  const { t } = useTranslation()
+  const svgWrapRef = useRef<HTMLDivElement | null>(null)
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null)
+
+  const [relayInfo, setRelayInfo] = useState<PublicRelayInfo | null>(null)
+  const [relayActive, setRelayActive] = useState<boolean>(false)
+  const [customInput, setCustomInput] = useState<string>(() => getSavedPublicOrigin())
+  const [savedOriginTick, setSavedOriginTick] = useState(0)
+  const [copied, setCopied] = useState(false)
+  const [showOriginEditor, setShowOriginEditor] = useState(false)
+
+  const roster = useMemo(
+    () => buildPublicSpectatorRoster(tournament, participants, teams, players),
+    [tournament, participants, teams, players]
+  )
+
+  useEffect(() => {
+    let cancelled = false
+    void fetchPublicRelayInfo().then((info) => {
+      if (!cancelled && info) {
+        setRelayInfo(info)
+        setRelayActive(true)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Keep server relay snapshot synchronized whenever tournament results or roster change
+  useEffect(() => {
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void publishPublicRosterSnapshot(tournament.id, roster).then((ok) => {
+        if (!cancelled) setRelayActive(ok)
+      })
+    }, 120)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [tournament.id, roster])
+
+  const preferredLanOrigin = relayInfo?.lanAccessible ? relayInfo.preferredOrigin : null
+  const resolved = useMemo(() => {
+    void savedOriginTick
+    return resolvePublicSpectatorOrigin(preferredLanOrigin)
+  }, [preferredLanOrigin, savedOriginTick])
+
+  const qrUrl = useMemo(
+    () =>
+      buildSpectatorUrl({
+        tournamentId: tournament.id,
+        playerId,
+        origin: resolved.origin,
+        portableRoster: roster,
+        // Embed compressed PII-free snapshot inside URL only when no relay server is available
+        includePortableFallback: !relayActive,
+      }),
+    [tournament.id, playerId, resolved.origin, roster, relayActive]
+  )
+
+  const relativePath = buildSpectatorRelativePath(tournament.id, playerId)
+  const slug = (tournament.name || 'tournament')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 32) || 'curius'
+
+  const handleDownloadSvg = () => {
+    const svgEl = svgWrapRef.current?.querySelector('svg')
+    if (!svgEl) return
+    const content = serializeSvgElement(svgEl)
+    const blob = new Blob([content], { type: 'image/svg+xml;charset=utf-8' })
+    triggerFileDownload(blob, `${slug}-qr.svg`)
+  }
+
+  const handleDownloadPng = () => {
+    const canvasEl = canvasWrapRef.current?.querySelector('canvas')
+    if (!canvasEl) return
+    try {
+      const dataUrl = canvasEl.toDataURL('image/png')
+      triggerFileDownload(dataUrl, `${slug}-qr.png`)
+    } catch {
+      // Ignore canvas security restrictions in synthetic environments
+    }
+  }
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard?.writeText(qrUrl)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // Clipboard API unavailable
+    }
+  }
+
+  const applyCustomOrigin = (val: string) => {
+    savePublicOrigin(val)
+    setCustomInput(getSavedPublicOrigin())
+    setSavedOriginTick((v) => v + 1)
+  }
+
+  const isSidebar = variant === 'sidebar'
+
+  return (
+    <div
+      data-testid="live-qr-card"
+      style={{
+        padding: isSidebar ? '18px' : compact ? '12px 16px' : '16px 20px',
+        borderRadius: '14px',
+        backgroundColor: 'var(--bg-surface)',
+        border: `1.5px solid ${accentHex}`,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: isSidebar ? '14px' : '12px',
+        boxShadow: isSidebar ? '0 4px 16px rgba(15, 23, 42, 0.06)' : undefined,
+      }}
+    >
+      {/* Offscreen high-resolution 512px canvas for clean crisp PNG downloads */}
+      <div
+        ref={canvasWrapRef}
+        style={{ position: 'absolute', width: 0, height: 0, overflow: 'hidden', pointerEvents: 'none' }}
+        aria-hidden="true"
+      >
+        <QRCodeCanvas value={qrUrl} size={512} level="M" marginSize={4} fgColor="#0f172a" bgColor="#ffffff" />
+      </div>
+
+      {isSidebar ? (
+        <>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: '8px' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '15px', fontWeight: 800, color: accentHex }}>
+              <QrCode size={17} />
+              <span>{t.v3.liveHall.qrTitle}</span>
+            </div>
+            <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+              {t.v3.liveHall.qrSubtitle}
+            </div>
+
+            <div
+              ref={svgWrapRef}
+              style={{
+                marginTop: '4px',
+                padding: '10px',
+                borderRadius: '12px',
+                backgroundColor: '#ffffff',
+                border: '1px solid rgba(15, 23, 42, 0.14)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <QrCodeSvg value={qrUrl} size={qrSize} label={t.v3.liveHall.qrTitle} />
+            </div>
+
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+                fontSize: '11px',
+                fontWeight: 700,
+                padding: '3px 10px',
+                borderRadius: '999px',
+                backgroundColor: relayActive ? 'var(--success-light)' : 'var(--info-light)',
+                color: relayActive ? 'var(--success)' : 'var(--info)',
+              }}
+            >
+              <Wifi size={11} />
+              {relayActive ? t.v3.liveHall.relayLiveBadge : t.v3.liveHall.portableQrBadge}
+            </span>
+          </div>
+
+          <div
+            data-testid="qr-resolved-url"
+            title={qrUrl}
+            style={{
+              padding: '6px 9px',
+              borderRadius: '8px',
+              backgroundColor: 'var(--bg-surface-secondary)',
+              border: '1px solid var(--border-color)',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+              fontSize: '11px',
+              color: 'var(--text-primary)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              width: '100%',
+              textAlign: 'center',
+            }}
+          >
+            {qrUrl}
+          </div>
+
+          {/* Action Buttons: PNG, SVG, Copy, Open */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px' }}>
+              <button
+                type="button"
+                onClick={handleDownloadPng}
+                className="btn btn-secondary btn-sm"
+                data-testid="qr-download-png-btn"
+                style={{ justifyContent: 'center', padding: '6px 8px' }}
+              >
+                <Download size={13} /> {t.v3.liveHall.downloadPng}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadSvg}
+                className="btn btn-secondary btn-sm"
+                data-testid="qr-download-svg-btn"
+                style={{ justifyContent: 'center', padding: '6px 8px' }}
+              >
+                <Download size={13} /> {t.v3.liveHall.downloadSvg}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopy()}
+                className="btn btn-secondary btn-sm"
+                data-testid="qr-copy-url-btn"
+                style={{ justifyContent: 'center', padding: '6px 8px' }}
+              >
+                {copied ? <Check size={13} /> : <Copy size={13} />}
+                {copied ? t.v3.liveHall.copied : t.v3.liveHall.copyLink}
+              </button>
+            </div>
+
+            <Link
+              to={relativePath}
+              data-testid="live-qr-spectator-link"
+              className="btn btn-sm btn-primary"
+              style={{
+                backgroundColor: accentHex,
+                borderColor: accentHex,
+                textDecoration: 'none',
+                justifyContent: 'center',
+                width: '100%',
+              }}
+            >
+              <ExternalLink size={14} /> {t.v3.liveHall.openPublicStats}
+            </Link>
+          </div>
+
+          {(resolved.isLocalhost || (relayInfo?.lanOrigins && relayInfo.lanOrigins.length > 0)) && (
+            <div style={{ paddingTop: '8px', borderTop: '1px solid var(--border-color)', fontSize: '11px' }}>
+              {resolved.isLocalhost && (
+                <div
+                  data-testid="qr-localhost-warning"
+                  style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', color: '#b45309', fontWeight: 600, marginBottom: '8px', lineHeight: 1.35 }}
+                >
+                  <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '1px' }} />
+                  <span>{t.v3.liveHall.localhostWarning}</span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowOriginEditor((v) => !v)}
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '2px 6px', fontSize: '11px', color: 'var(--text-secondary)', width: '100%', justifyContent: 'center' }}
+              >
+                {t.v3.liveHall.publicUrlLabel} ▾
+              </button>
+
+              {(showOriginEditor || resolved.isLocalhost) && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px' }}>
+                  {relayInfo?.lanOrigins && relayInfo.lanOrigins.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', justifyContent: 'center' }}>
+                      {relayInfo.lanOrigins.map((orig) => (
+                        <button
+                          key={orig}
+                          type="button"
+                          onClick={() => applyCustomOrigin(orig)}
+                          className={`btn btn-sm ${resolved.origin === orig ? 'btn-primary' : 'btn-ghost'}`}
+                          style={{ padding: '2px 7px', fontSize: '10px' }}
+                        >
+                          {orig}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: '4px' }}>
+                    <input
+                      type="url"
+                      value={customInput}
+                      onChange={(e) => setCustomInput(e.target.value)}
+                      placeholder={t.v3.liveHall.customOriginPlaceholder}
+                      aria-label={t.v3.liveHall.publicUrlLabel}
+                      data-testid="qr-custom-origin-input"
+                      className="form-input"
+                      style={{ flex: 1, minWidth: 0, padding: '4px 7px', fontSize: '11px' }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => applyCustomOrigin(customInput)}
+                      className="btn btn-secondary btn-sm"
+                      data-testid="qr-apply-origin-btn"
+                      style={{ padding: '4px 8px', fontSize: '11px' }}
+                    >
+                      {t.v3.liveHall.applyUrl}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '16px',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0, flex: '1 1 300px' }}>
+              <div
+                ref={svgWrapRef}
+                style={{
+                  padding: '6px',
+                  borderRadius: '10px',
+                  backgroundColor: '#ffffff',
+                  border: '1px solid rgba(15, 23, 42, 0.14)',
+                  flexShrink: 0,
+                }}
+              >
+                <QrCodeSvg value={qrUrl} size={qrSize} label={t.v3.liveHall.qrTitle} />
+              </div>
+
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '14px', fontWeight: 800, color: accentHex }}>
+                    <QrCode size={16} />
+                    {t.v3.liveHall.qrTitle}
+                  </span>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      padding: '2px 8px',
+                      borderRadius: '999px',
+                      backgroundColor: relayActive ? 'var(--success-light)' : 'var(--info-light)',
+                      color: relayActive ? 'var(--success)' : 'var(--info)',
+                    }}
+                  >
+                    <Wifi size={11} />
+                    {relayActive ? t.v3.liveHall.relayLiveBadge : t.v3.liveHall.portableQrBadge}
+                  </span>
+                </div>
+
+                <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '3px' }}>
+                  {t.v3.liveHall.qrSubtitle}
+                </div>
+
+                <div
+                  data-testid="qr-resolved-url"
+                  title={qrUrl}
+                  style={{
+                    marginTop: '6px',
+                    padding: '4px 8px',
+                    borderRadius: '7px',
+                    backgroundColor: 'var(--bg-surface-secondary)',
+                    border: '1px solid var(--border-color)',
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    fontSize: '11px',
+                    color: 'var(--text-primary)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    maxWidth: '460px',
+                  }}
+                >
+                  {qrUrl}
+                </div>
+              </div>
+            </div>
+
+            {/* Actions: PNG / SVG Download, Copy, Open Lookup */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={handleDownloadPng}
+                className="btn btn-secondary btn-sm"
+                data-testid="qr-download-png-btn"
+              >
+                <Download size={13} /> {t.v3.liveHall.downloadPng}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadSvg}
+                className="btn btn-secondary btn-sm"
+                data-testid="qr-download-svg-btn"
+              >
+                <Download size={13} /> {t.v3.liveHall.downloadSvg}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopy()}
+                className="btn btn-secondary btn-sm"
+                data-testid="qr-copy-url-btn"
+              >
+                {copied ? <Check size={13} /> : <Copy size={13} />}
+                {copied ? t.v3.liveHall.copied : t.v3.liveHall.copyLink}
+              </button>
+              <Link
+                to={relativePath}
+                data-testid="live-qr-spectator-link"
+                className="btn btn-sm btn-primary"
+                style={{
+                  backgroundColor: accentHex,
+                  borderColor: accentHex,
+                  textDecoration: 'none',
+                }}
+              >
+                <ExternalLink size={13} /> {t.v3.liveHall.openPublicStats}
+              </Link>
+            </div>
+          </div>
+
+          {/* Warning & Quick LAN / Custom Public URL Configuration when on localhost */}
+          {(resolved.isLocalhost || (relayInfo?.lanOrigins && relayInfo.lanOrigins.length > 0)) && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                flexWrap: 'wrap',
+                paddingTop: '8px',
+                borderTop: '1px solid var(--border-color)',
+                fontSize: '12px',
+              }}
+            >
+              {resolved.isLocalhost ? (
+                <div
+                  data-testid="qr-localhost-warning"
+                  style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#b45309', fontWeight: 600 }}
+                >
+                  <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+                  <span>{t.v3.liveHall.localhostWarning}</span>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', color: 'var(--text-secondary)' }}>
+                  <span style={{ fontWeight: 600 }}>{t.v3.liveHall.publicUrlLabel}:</span>
+                  {relayInfo?.lanOrigins?.map((orig) => (
+                    <button
+                      key={orig}
+                      type="button"
+                      onClick={() => applyCustomOrigin(orig)}
+                      className={`btn btn-sm ${resolved.origin === orig ? 'btn-primary' : 'btn-ghost'}`}
+                      style={{ padding: '2px 8px', fontSize: '11px' }}
+                    >
+                      {orig}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                <input
+                  type="url"
+                  value={customInput}
+                  onChange={(e) => setCustomInput(e.target.value)}
+                  placeholder={t.v3.liveHall.customOriginPlaceholder}
+                  aria-label={t.v3.liveHall.publicUrlLabel}
+                  data-testid="qr-custom-origin-input"
+                  className="form-input"
+                  style={{ width: '240px', padding: '4px 8px', fontSize: '12px' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => applyCustomOrigin(customInput)}
+                  className="btn btn-secondary btn-sm"
+                  data-testid="qr-apply-origin-btn"
+                  style={{ padding: '4px 10px', fontSize: '12px' }}
+                >
+                  {t.v3.liveHall.applyUrl}
+                </button>
+                {customInput && (
+                  <button
+                    type="button"
+                    onClick={() => applyCustomOrigin('')}
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '4px 8px', fontSize: '11px' }}
+                  >
+                    {t.v3.liveHall.resetUrl}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}

@@ -28,4 +28,6 @@ Thumbs.db
 # Vercel
 .vercel/
 
-.vercel
+# Curius local relay cache & Playwright artifacts
+.curius-cache/
+test-results/

@@ -8,21 +8,21 @@ const LoadingSpinner = () => (
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#0a0a0f',
-    color: '#ffffff',
+    backgroundColor: 'var(--bg-page)',
+    color: 'var(--text-primary)',
     height: '100vh',
     fontFamily: "'Inter', sans-serif"
   }}>
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px' }}>
       <div style={{
-        width: '40px',
-        height: '40px',
+        width: '36px',
+        height: '36px',
         borderRadius: '50%',
-        border: '3px solid rgba(37, 99, 235, 0.1)',
-        borderTopColor: '#2563eb',
+        border: '3px solid var(--border-color)',
+        borderTopColor: 'var(--brand-violet)',
         animation: 'spin 1s linear infinite'
       }} />
-      <div style={{ fontSize: '13px', opacity: 0.6 }}>Loading Curius...</div>
+      <div style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>Loading Curius...</div>
     </div>
   </div>
 )
@@ -50,13 +50,18 @@ const GlobalPlayersPage = lazy(() => import('./components/Pages/Global/GlobalPla
 
 // Tournament Pages
 const TournamentDashboard = lazy(() => import('./components/Pages/Tournament/TournamentDashboard'))
+const TournamentRulesPage = lazy(() => import('./components/Pages/Tournament/TournamentRulesPage'))
+const TournamentParticipants = lazy(() => import('./components/Pages/Tournament/TournamentParticipants'))
 const TournamentRounds = lazy(() => import('./components/Pages/Tournament/TournamentRounds'))
 const TournamentStandings = lazy(() => import('./components/Pages/Tournament/TournamentStandings'))
+const ArbiterWorkspace = lazy(() => import('./components/Pages/Tournament/ArbiterWorkspace'))
 const TournamentReports = lazy(() => import('./components/Pages/Tournament/TournamentReports'))
 
 // Windows
 const StandingsWindow = lazy(() => import('./windows/StandingsWindow'))
 const CurrentRoundWindow = lazy(() => import('./windows/CurrentRoundWindow'))
+const LiveHallWindow = lazy(() => import('./windows/LiveHallWindow'))
+const SpectatorPage = lazy(() => import('./windows/SpectatorPage'))
 
 function App() {
   const location = useLocation()
@@ -65,11 +70,24 @@ function App() {
 
   useEffect(() => {
     initialize()
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'curius-theme' && (e.newValue === 'light' || e.newValue === 'dark')) {
+        useWorkspaceStore.getState().setTheme(e.newValue)
+      }
+      if (e.key === 'curius-language' && (e.newValue === 'en' || e.newValue === 'kz' || e.newValue === 'ru')) {
+        useWorkspaceStore.getState().setLanguage(e.newValue)
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
   }, [initialize])
 
-  // Check if we're in a separate window
-  const isStandingsWindow = location.pathname === '/standings-window'
-  const isRoundWindow = location.pathname === '/round-window'
+  // Check if we're in a separate window (normalize trailing slashes and allow /spectator/:tournamentId)
+  const normalizedPath = location.pathname.replace(/\/+$/, '') || '/'
+  const isStandingsWindow = normalizedPath === '/standings-window'
+  const isRoundWindow = normalizedPath === '/round-window'
+  const isInfoWindow = normalizedPath === '/info-window'
+  const isSpectatorWindow = normalizedPath === '/spectator' || normalizedPath.startsWith('/spectator/')
 
   if (!isInitialized) {
     return <LoadingSpinner />
@@ -88,6 +106,22 @@ function App() {
     return (
       <Suspense fallback={<LoadingSpinner />}>
         <CurrentRoundWindow />
+      </Suspense>
+    )
+  }
+
+  if (isInfoWindow) {
+    return (
+      <Suspense fallback={<LoadingSpinner />}>
+        <LiveHallWindow initialMode="standings" />
+      </Suspense>
+    )
+  }
+
+  if (isSpectatorWindow) {
+    return (
+      <Suspense fallback={<LoadingSpinner />}>
+        <SpectatorPage />
       </Suspense>
     )
   }
@@ -124,8 +158,11 @@ function App() {
           {/* Tournament Workspace Routes */}
           <Route path="tournament">
             <Route path="dashboard" element={<TournamentDashboard />} />
+            <Route path="rules" element={<TournamentRulesPage />} />
+            <Route path="participants" element={<TournamentParticipants />} />
             <Route path="rounds" element={<TournamentRounds />} />
             <Route path="standings" element={<TournamentStandings />} />
+            <Route path="arbiter" element={<ArbiterWorkspace />} />
             <Route path="reports" element={<TournamentReports />} />
           </Route>
         </Route>

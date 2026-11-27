@@ -197,13 +197,13 @@ function calculateMatchResultFromGames(
             isHomeWhite = game.deskNumber % 2 === 1 // Legacy fallback
         }
 
-        if (game.result === '1-0') { // White wins
+        if (game.result === '1-0' || game.result === '1-0F' || game.result === 'BYE') { // White wins
             if (isHomeWhite) homePoints += 1
             else awayPoints += 1
-        } else if (game.result === '0-1') { // Black wins
+        } else if (game.result === '0-1' || game.result === '0-1F') { // Black wins
             if (isHomeWhite) awayPoints += 1
             else homePoints += 1
-        } else { // Draw
+        } else if (game.result === '0.5-0.5') { // Draw
             homePoints += 0.5
             awayPoints += 0.5
         }
@@ -392,6 +392,18 @@ export function compareTiebreaks(
             case 'wins':
                 diff = b.wins - a.wins
                 break
+            case 'drawing_of_lots': {
+                const lots = tournament.swiss?.drawingOfLots || []
+                for (const decision of lots) {
+                    const idxA = decision.orderedEntityIds.indexOf(teamAId)
+                    const idxB = decision.orderedEntityIds.indexOf(teamBId)
+                    if (idxA !== -1 && idxB !== -1 && idxA !== idxB) {
+                        diff = idxA - idxB
+                        break
+                    }
+                }
+                break
+            }
         }
 
         if (diff !== 0) return diff

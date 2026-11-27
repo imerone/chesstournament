@@ -6,6 +6,7 @@ import {
   Users,
   UserCircle,
   BarChart3,
+  BookOpen,
   FileText,
   Monitor,
   Home,
@@ -17,9 +18,12 @@ import {
   X,
   Shield,
   LogOut,
+  Users as UsersIcon,
 } from 'lucide-react'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
-import { getCurrentTranslations, type Language } from '../../i18n'
+import { useTranslation, type Language } from '../../i18n'
+import { getBrandingConfig, resolveBrandingTemplate } from '../../lib/branding'
+import { buildPublicSpectatorRoster, publishPublicRosterSnapshot } from '../../lib/spectatorDisplay'
 import { useAuth } from '../../hooks/useAuth'
 import { useIsMobile } from '../../hooks/useMobile'
 import CommandPalette from '../Common/CommandPalette'
@@ -46,7 +50,7 @@ const STATUS_COLORS: Record<string, string> = {
 }
 
 export default function ModernLayout() {
-  const t = getCurrentTranslations()
+  const { t } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
   const isMobile = useIsMobile()
@@ -56,6 +60,19 @@ export default function ModernLayout() {
   const activeTournament = useWorkspaceStore((state) => state.getActiveTournament())
   const workspaces = useWorkspaceStore((state) => state.workspaces)
   const activeWorkspaceId = useWorkspaceStore((state) => state.activeWorkspaceId)
+  const globalParticipants = useWorkspaceStore((state) => state.globalParticipants)
+  const globalTeams = useWorkspaceStore((state) => state.globalTeams)
+  const globalPlayers = useWorkspaceStore((state) => state.globalPlayers)
+
+  // Publish sanitized public snapshot to LAN relay automatically when inside an active tournament
+  useEffect(() => {
+    if (!activeTournament) return
+    const timer = window.setTimeout(() => {
+      const roster = buildPublicSpectatorRoster(activeTournament, globalParticipants, globalTeams, globalPlayers)
+      void publishPublicRosterSnapshot(activeTournament.id, roster)
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [activeTournament, globalParticipants, globalTeams, globalPlayers])
 
   const sidebarCollapsed = useWorkspaceStore((state) => state.sidebarCollapsed)
   const toggleSidebar = useWorkspaceStore((state) => state.toggleSidebar)
@@ -96,18 +113,21 @@ export default function ModernLayout() {
 
   // Global navigation (before entering tournament)
   const globalNavItems = [
-    { path: '/', icon: Home, label: t.nav.home },
-    { path: '/tournaments', icon: Trophy, label: t.nav.tournaments },
-    { path: '/teams', icon: Users, label: t.nav.teams },
+    { path: '/', icon: Home, label: t.v3.nav.home },
+    { path: '/tournaments', icon: Trophy, label: t.v3.nav.tournaments },
+    { path: '/teams', icon: Users, label: t.v3.nav.teams },
     { path: '/players', icon: UserCircle, label: t.nav.players },
+    ...(isAdmin() ? [{ path: '/admin', icon: Shield, label: t.v3.nav.admin }] : []),
   ]
 
   // Tournament navigation (inside tournament workspace)
   const tournamentNavItems = [
-    { path: '/tournament/dashboard', icon: LayoutDashboard, label: t.nav.dashboard },
-    { path: '/tournament/rounds', icon: Layers, label: t.nav.rounds },
-    { path: '/tournament/standings', icon: BarChart3, label: t.nav.standings },
-    { path: '/tournament/reports', icon: FileText, label: t.nav.reports },
+    { path: '/tournament/dashboard', icon: LayoutDashboard, label: t.v3.nav.overview },
+    { path: '/tournament/rules', icon: BookOpen, label: t.v3.nav.rules },
+    { path: '/tournament/participants', icon: UsersIcon, label: t.v3.nav.participants },
+    { path: '/tournament/rounds', icon: Layers, label: t.v3.nav.rounds },
+    { path: '/tournament/standings', icon: BarChart3, label: t.v3.nav.standings },
+    { path: '/tournament/reports', icon: FileText, label: t.v3.nav.reports },
   ]
 
   const languages: { code: Language; label: string }[] = [
@@ -116,9 +136,22 @@ export default function ModernLayout() {
     { code: 'ru', label: 'RU' },
   ]
 
+  const activeBrand = isInTournament
+    ? getBrandingConfig(resolveBrandingTemplate(activeTournament), language)
+    : getBrandingConfig('curius', language)
+
+  const tidParam = activeTournament ? `?tournamentId=${encodeURIComponent(activeTournament.id)}` : ''
   const liveWindowItems = [
-    { label: t.windows.openStandings, icon: Monitor, onClick: () => window.open('/standings-window', '_blank', 'width=1200,height=800') },
-    { label: t.windows.openCurrentRound, icon: Monitor, onClick: () => window.open('/round-window', '_blank', 'width=1000,height=700') },
+    {
+      label: t.v3.nav.liveStandings,
+      icon: Monitor,
+      onClick: () => window.open(`/standings-window${tidParam}`, '_blank', 'width=1280,height=800'),
+    },
+    {
+      label: t.v3.nav.currentRound,
+      icon: Monitor,
+      onClick: () => window.open(`/round-window${tidParam}`, '_blank', 'width=1280,height=800'),
+    },
   ]
 
   const handleLogout = () => {
@@ -136,16 +169,16 @@ export default function ModernLayout() {
     ]
 
     return (
-      <div className="app-container mobile-mode" style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', color: '#f0f0f0' }}>
+      <div className="app-container mobile-mode" style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', color: 'var(--text-primary)' }}>
         {/* Sticky Mobile Header */}
         <header style={{
           position: 'sticky',
           top: 0,
           zIndex: 100,
           height: '52px',
-          background: theme === 'light' ? 'rgba(245, 240, 235, 0.85)' : 'rgba(13, 13, 20, 0.7)',
+          background: 'var(--bg-surface)',
           backdropFilter: 'blur(20px)',
-          borderBottom: theme === 'light' ? '1px solid rgba(0, 0, 0, 0.08)' : '1px solid rgba(255, 255, 255, 0.08)',
+          borderBottom: '1px solid var(--border-color)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -154,63 +187,19 @@ export default function ModernLayout() {
         }}>
           {/* Logo and Brand */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            {/* Elegant Mercury Gradient Orbital Ring wrapper for mobile custom logo - 36px Height */}
-            <div style={{
-              width: '36px',
-              height: '36px',
-              borderRadius: '50%',
-              position: 'relative',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-              marginRight: '8px'
-            }}>
-              <div style={{
-                position: 'absolute',
-                top: -1, left: -1, right: -1, bottom: -1,
-                borderRadius: '50%',
-                background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
-                zIndex: 0,
-                opacity: 0.8
-              }} />
-              <div style={{
-                position: 'absolute',
-                top: 0, left: 0, right: 0, bottom: 0,
-                borderRadius: '50%',
-                background: theme === 'light' ? '#f5f0eb' : '#0d0d14',
-                zIndex: 1
-              }} />
-              <img 
-                src="/newlogo.png" 
-                alt="Curius Logo" 
-                style={{
-                  width: '30px',
-                  height: '30px',
-                  borderRadius: '50%',
-                  objectFit: 'cover',
-                  zIndex: 2,
-                  position: 'relative'
-                }} 
-              />
-              <svg 
-                style={{
-                  position: 'absolute',
-                  width: '46px',
-                  height: '46px',
-                  transform: 'rotate(-15deg)',
-                  zIndex: 3,
-                  pointerEvents: 'none'
-                }} 
-                viewBox="0 0 46 46" 
-                fill="none" 
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <ellipse cx="23" cy="23" rx="20" ry="4" stroke="rgba(37, 99, 235, 0.6)" strokeWidth="0.8" />
-              </svg>
-            </div>
-            <span style={{ fontSize: '14px', fontWeight: '300', letterSpacing: '0.05em', textTransform: 'uppercase', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '160px', color: theme === 'light' ? '#1a1a1a' : '#f0f0f0' }}>
-              Curius
+            <img
+              src={activeBrand.logoPath}
+              alt={activeBrand.badgeText}
+              style={{
+                width: '32px',
+                height: '32px',
+                borderRadius: activeBrand.id === 'curius' ? '50%' : '6px',
+                objectFit: 'contain',
+                background: 'var(--bg-surface)',
+              }}
+            />
+            <span style={{ fontSize: '14px', fontWeight: '700', letterSpacing: '-0.01em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '160px', color: 'var(--text-primary)' }}>
+              {isInTournament && activeTournament ? activeTournament.name : t.app.name}
             </span>
           </div>
  
@@ -219,19 +208,12 @@ export default function ModernLayout() {
             {/* Language Selector */}
             <div style={{ display: 'flex', gap: '3px', alignItems: 'center' }}>
               {languages.map((lang) => {
-                const savedLang = localStorage.getItem('curius-language') as Language | null
-                const currentLang = savedLang || language
-                const isActive = currentLang === lang.code
+                const isActive = language === lang.code
 
                 return (
                   <button
                     key={lang.code}
-                    onClick={async () => {
-                      setLanguage(lang.code)
-                      const { setLanguage: setI18nLang } = await import('../../i18n')
-                      setI18nLang(lang.code)
-                      window.location.reload()
-                    }}
+                    onClick={() => setLanguage(lang.code)}
                     className={`btn btn-sm ${isActive ? 'btn-primary' : 'btn-ghost'}`}
                     style={{ minWidth: '32px', height: '28px', padding: '0 8px', fontSize: '10px' }}
                     title={lang.label}
@@ -246,7 +228,7 @@ export default function ModernLayout() {
             <button
               onClick={toggleTheme}
               className="btn btn-ghost btn-icon"
-              title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+              title={theme === 'light' ? t.v3.common.switchToDark : t.v3.common.switchToLight}
               style={{ width: '28px', height: '28px', padding: 0 }}
             >
               {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
@@ -267,9 +249,9 @@ export default function ModernLayout() {
           right: 0,
           zIndex: 100,
           height: '60px',
-          background: theme === 'light' ? 'rgba(255, 255, 255, 0.95)' : 'rgba(10, 10, 10, 0.9)',
+          background: 'var(--bg-surface)',
           backdropFilter: 'blur(20px)',
-          borderTop: theme === 'light' ? '1px solid rgba(0, 0, 0, 0.08)' : '1px solid rgba(255, 255, 255, 0.08)',
+          borderTop: '1px solid var(--border-color)',
           display: 'flex',
           justifyContent: 'space-around',
           alignItems: 'center',
@@ -289,7 +271,7 @@ export default function ModernLayout() {
                   justifyContent: 'center',
                   gap: '2px',
                   textDecoration: 'none',
-                  color: isActive ? '#2563eb' : (theme === 'light' ? 'rgba(0, 0, 0, 0.45)' : 'rgba(255, 255, 255, 0.4)'),
+                  color: isActive ? activeBrand.accentHex : 'var(--text-secondary)',
                   fontSize: '9px',
                   fontWeight: 500,
                   width: '60px',
@@ -298,7 +280,7 @@ export default function ModernLayout() {
                 }}
               >
                 <item.icon size={18} style={{
-                  color: isActive ? '#2563eb' : (theme === 'light' ? 'rgba(0, 0, 0, 0.45)' : 'rgba(255, 255, 255, 0.4)'),
+                  color: isActive ? activeBrand.accentHex : 'var(--text-secondary)',
                 }} />
                 <span>{item.label}</span>
               </NavLink>
@@ -345,71 +327,37 @@ export default function ModernLayout() {
       <aside className={`sidebar ${sidebarCollapsed ? 'collapsed' : ''}`}>
         {/* Brand with Logo, Name, and Collapse Button */}
         <div className="sidebar-brand">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            {/* Elegant Mercury Gradient Orbital Ring wrapper for desktop custom logo - 48px Height */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
             <div style={{
-              width: '48px',
-              height: '48px',
-              borderRadius: '50%',
-              position: 'relative',
+              width: '40px',
+              height: '40px',
+              borderRadius: activeBrand.id === 'curius' ? '50%' : '10px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               flexShrink: 0,
-              marginRight: '8px'
+              overflow: 'hidden',
+              background: 'var(--bg-surface)',
+              border: `1.5px solid ${activeBrand.accentHex}`,
+              padding: activeBrand.id === 'narxoz' ? '4px' : '0px',
             }}>
-              {/* Outer orbital gradient border */}
-              <div style={{
-                position: 'absolute',
-                top: -2, left: -2, right: -2, bottom: -2,
-                borderRadius: '50%',
-                background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)',
-                zIndex: 0,
-                opacity: 0.8
-              }} />
-              {/* Inner gap */}
-              <div style={{
-                position: 'absolute',
-                top: 0, left: 0, right: 0, bottom: 0,
-                borderRadius: '50%',
-                background: '#0d0d14',
-                zIndex: 1
-              }} />
-              {/* Custom Logo Image at Center */}
-              <img 
-                src="/newlogo.png" 
-                alt="Curius Logo" 
+              <img
+                src={activeBrand.logoPath}
+                alt={activeBrand.badgeText}
                 style={{
-                  width: '40px',
-                  height: '40px',
-                  borderRadius: '50%',
-                  objectFit: 'cover',
-                  zIndex: 2,
-                  position: 'relative'
-                }} 
+                  width: '100%',
+                  height: '100%',
+                  objectFit: activeBrand.id === 'curius' ? 'cover' : 'contain',
+                }}
               />
-              {/* Sleek thin diagonal orbital ring line */}
-              <svg 
-                style={{
-                  position: 'absolute',
-                  width: '60px',
-                  height: '60px',
-                  transform: 'rotate(-15deg)',
-                  zIndex: 3,
-                  pointerEvents: 'none'
-                }} 
-                viewBox="0 0 60 60" 
-                fill="none" 
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                <ellipse cx="50" cy="50" rx="44" ry="8" stroke="rgba(37, 99, 235, 0.6)" strokeWidth="1" />
-              </svg>
             </div>
             {!sidebarCollapsed && (
-              <div className="sidebar-brand-text">
-                <div className="sidebar-brand-name">{t.app.name}</div>
-                <div className="sidebar-brand-subtitle">
-                  {isInTournament ? activeTournament?.name : 'Tournament Manager'}
+              <div className="sidebar-brand-text" style={{ minWidth: 0 }}>
+                <div className="sidebar-brand-name">
+                  {isInTournament ? activeBrand.badgeText : t.app.name}
+                </div>
+                <div className="sidebar-brand-subtitle" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {isInTournament ? activeTournament?.name : t.v3.auth.platformSubtitle}
                 </div>
               </div>
             )}
@@ -487,7 +435,7 @@ export default function ModernLayout() {
                     style={{ width: '100%' }}
                   >
                     <ChevronLeft className="nav-link-icon" size={20} />
-                    <span className="nav-link-text">{t.nav.exit}</span>
+                    <span className="nav-link-text">{t.v3.nav.exitTournament}</span>
                   </button>
                 </div>
               )}
@@ -496,54 +444,33 @@ export default function ModernLayout() {
         </nav>
 
         {/* Sidebar Footer with user session */}
-        <div className="sidebar-footer" style={{ borderTop: '1px solid rgba(255, 255, 255, 0.08)', padding: '16px 12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <div className="sidebar-footer" style={{ borderTop: '1px solid var(--border-color)', padding: '16px 12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           {!sidebarCollapsed && currentUser && (
             <>
               {/* Admin Panel button if administrator */}
               {isAdmin() && (
                 <button
                   onClick={() => navigate('/admin')}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '10px',
-                    width: '100%',
-                    padding: '8px 12px',
-                    background: 'rgba(37, 99, 235, 0.08)',
-                    border: '1px solid rgba(37, 99, 235, 0.15)',
-                    borderRadius: '100px',
-                    color: '#2563eb',
-                    fontSize: '12px',
-                    fontWeight: 400,
-                    cursor: 'pointer',
-                  }}
+                  className="btn btn-secondary btn-sm"
+                  style={{ width: '100%', justifyContent: 'center' }}
                 >
                   <Shield size={14} />
-                  <span>Admin Panel</span>
+                  <span>{t.v3.nav.admin}</span>
                 </button>
               )}
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1px', overflow: 'hidden' }}>
-                  <span style={{ fontSize: '12px', fontWeight: 400, color: '#e2e8f0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     {currentUser.name}
                   </span>
-                  <span style={{ fontSize: '9px', color: 'rgba(255,255,255,0.4)', textTransform: 'uppercase', letterSpacing: '0.08em', opacity: 0.5 }}>
+                  <span style={{ fontSize: '10px', color: 'var(--text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>
                     {currentUser.role}
                   </span>
                 </div>
                 <button
                   onClick={handleLogout}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: '#f87171',
-                    cursor: 'pointer',
-                    padding: '6px',
-                    display: 'flex',
-                    alignItems: 'center'
-                  }}
+                  className="btn btn-ghost btn-icon btn-sm text-error"
                   title={t.auth.logout}
                 >
                   <LogOut size={16} />
@@ -617,29 +544,65 @@ export default function ModernLayout() {
             )}
           </div>
 
-          <div className="header-right" style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <div className="header-right" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'nowrap', minWidth: 0 }}>
             {activeTournament && (
-              <>
-                <span className="text-sm text-secondary">
-                  {activeTournament.venue} • {activeTournament.date}
+              <div
+                className="header-meta-pill"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '4px 10px',
+                  borderRadius: '10px',
+                  backgroundColor: 'var(--bg-surface-secondary)',
+                  border: '1px solid var(--border-color)',
+                  fontSize: '12px',
+                  minWidth: 0,
+                  maxWidth: '52vw',
+                  overflow: 'hidden',
+                }}
+              >
+                <span
+                  style={{
+                    fontWeight: 700,
+                    color: 'var(--text-primary)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    maxWidth: '180px',
+                  }}
+                  title={activeTournament.name}
+                >
+                  {activeTournament.name}
                 </span>
-                {/* Status dot */}
+                {activeTournament.organization && (
+                  <span className="header-meta-secondary text-secondary" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '130px' }}>
+                    | {activeTournament.organization}
+                  </span>
+                )}
+                {(activeTournament.venue || activeTournament.date) && (
+                  <span className="header-meta-secondary text-secondary" style={{ whiteSpace: 'nowrap' }}>
+                    | {[activeTournament.venue, activeTournament.date].filter(Boolean).join(' • ')}
+                  </span>
+                )}
                 <span
                   title={`Status: ${activeTournament.status || 'draft'}`}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: '5px',
-                    fontSize: '12px',
-                    fontWeight: 600,
+                    fontSize: '11px',
+                    fontWeight: 700,
                     color: STATUS_COLORS[activeTournament.status || 'draft'],
                     textTransform: 'capitalize',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
                   }}
                 >
                   <span
                     style={{
-                      width: '8px',
-                      height: '8px',
+                      width: '7px',
+                      height: '7px',
                       borderRadius: '50%',
                       backgroundColor: STATUS_COLORS[activeTournament.status || 'draft'],
                       animation: activeTournament.status === 'running' ? 'pulse 2s infinite' : 'none',
@@ -647,27 +610,18 @@ export default function ModernLayout() {
                   />
                   {activeTournament.status || 'draft'}
                 </span>
-              </>
+              </div>
             )}
 
             {/* Language Selector */}
             <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
               {languages.map((lang) => {
-                // Check localStorage for current language (source of truth)
-                const savedLang = localStorage.getItem('curius-language') as Language | null
-                const currentLang = savedLang || language
-                const isActive = currentLang === lang.code
+                const isActive = language === lang.code
 
                 return (
                   <button
                     key={lang.code}
-                    onClick={async () => {
-                      setLanguage(lang.code)
-                      // Sync i18n module and reload
-                      const { setLanguage: setI18nLang } = await import('../../i18n')
-                      setI18nLang(lang.code)
-                      window.location.reload()
-                    }}
+                    onClick={() => setLanguage(lang.code)}
                     className={`btn btn-sm ${isActive ? 'btn-primary' : 'btn-ghost'}`}
                     style={{ minWidth: '44px', padding: '6px 12px' }}
                     title={lang.label}
@@ -682,7 +636,7 @@ export default function ModernLayout() {
             <button
               onClick={toggleTheme}
               className="btn btn-ghost btn-icon"
-              title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+              title={theme === 'light' ? t.v3.common.switchToDark : t.v3.common.switchToLight}
               style={{ padding: '8px' }}
             >
               {theme === 'light' ? <Moon size={20} /> : <Sun size={20} />}

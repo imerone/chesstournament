@@ -1,15 +1,15 @@
 import { useState, useEffect, useRef } from 'react'
 import { Plus, Trash2, AlertTriangle, BarChart3, ChevronDown, ChevronRight } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { getCurrentTranslations } from '../../../../i18n'
+import { useTranslation } from '../../../../i18n'
 import { useWorkspaceStore } from '../../../../stores/workspaceStore'
 import type { GameResult } from '../../../../types'
 import { calculateSwissTeamStandings } from '../../../../lib/standings'
+import { getTotalSwissRounds } from '../../../../lib/swiss'
 import MatchCard from './MatchCard'
 
 export default function SwissRounds() {
-    const t = getCurrentTranslations()
-    void t // used by tooltips below
+    const { t } = useTranslation()
     const activeTournament = useWorkspaceStore(s => s.getActiveTournament())
     const getWorkspaceTeams = useWorkspaceStore(s => s.getWorkspaceTeams)
     const getWorkspacePlayers = useWorkspaceStore(s => s.getWorkspacePlayers)
@@ -26,6 +26,20 @@ export default function SwissRounds() {
     const [fabTooltip, setFabTooltip] = useState(false)
 
     const fabRef = useRef<HTMLButtonElement>(null)
+    const roundsCount = activeTournament?.rounds.length ?? 0
+    const latestRoundId = roundsCount > 0 ? activeTournament!.rounds[roundsCount - 1].id : null
+
+    // Always open latest round by default (called unconditionally to preserve Rules of Hooks)
+    useEffect(() => {
+        if (latestRoundId) {
+            setOpenRounds(prev => {
+                if (prev.has(latestRoundId)) return prev
+                const next = new Set(prev)
+                next.add(latestRoundId)
+                return next
+            })
+        }
+    }, [latestRoundId])
 
     if (!activeTournament) return null
 
@@ -33,20 +47,11 @@ export default function SwissRounds() {
     const players = getWorkspacePlayers(activeTournament.id)
     const rounds = activeTournament.rounds
     const swissConfig = activeTournament.swiss
-    const maxRounds = swissConfig?.rounds || Math.ceil(Math.log2(Math.max(teams.length, 2)))
+    const maxRounds = swissConfig
+        ? getTotalSwissRounds(swissConfig)
+        : Math.ceil(Math.log2(Math.max(teams.length, 2)))
     const currentRoundIndex = activeTournament.currentRoundIndex || 0
     void currentRoundIndex // kept for setCurrentRound calls
-
-    // Always open latest round by default
-    useEffect(() => {
-        if (rounds.length > 0) {
-            setOpenRounds(prev => {
-                const next = new Set(prev)
-                next.add(rounds[rounds.length - 1].id)
-                return next
-            })
-        }
-    }, [rounds.length])
 
     // Check if all previous round results are entered
     const prevRound = rounds.length > 0 ? rounds[rounds.length - 1] : null
@@ -120,7 +125,7 @@ export default function SwissRounds() {
             {/* ── Sticky Header ─────────────────────────────────────────────────────── */}
             <div style={{
                 position: 'sticky', top: 0, zIndex: 10,
-                background: 'rgba(10,10,15,0.92)',
+                background: 'var(--bg-page)',
                 backdropFilter: 'blur(12px)',
                 borderBottom: '1px solid var(--c-border)',
                 padding: '14px 0 12px',
@@ -140,9 +145,9 @@ export default function SwissRounds() {
                             <h2 style={{
                                 fontFamily: 'var(--font-head)', fontSize: '16px', fontWeight: '800',
                                 color: 'var(--c-text1)', margin: 0,
-                            }}>Swiss System</h2>
+                            }}>{t.v3.common.swissSystemTitle}</h2>
                             <div style={{ fontSize: '11px', color: 'var(--c-text3)', marginTop: '1px' }}>
-                                Round {rounds.length} of {maxRounds}{swissConfig?.double ? ' · Double Swiss' : ''}
+                                {t.v3.liveHall.roundLabel} {rounds.length} {t.v3.liveHall.of} {maxRounds}{swissConfig?.double ? ' · Double' : ''}
                             </div>
                         </div>
                     </div>
@@ -153,20 +158,20 @@ export default function SwissRounds() {
                                 background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.2)',
                                 color: 'var(--c-red)', fontSize: '12px', fontWeight: '600', cursor: 'pointer',
                                 display: 'flex', alignItems: 'center', gap: '5px',
-                            }}><Trash2 size={12} /> Clear</button>
+                            }}><Trash2 size={12} /> {t.v3.rounds.clearResult}</button>
                         )}
                         <button onClick={() => setSidebarOpen(s => !s)} style={{
                             padding: '7px 12px', borderRadius: '8px',
-                            background: sidebarOpen ? 'rgba(37,99,235,0.15)' : 'rgba(255,255,255,0.05)',
+                            background: sidebarOpen ? 'var(--c-purple-l)' : 'var(--c-surface2)',
                             border: '1px solid var(--c-border)',
-                            color: sidebarOpen ? 'var(--c-purple)' : 'var(--c-text3)',
+                            color: sidebarOpen ? 'var(--c-purple)' : 'var(--c-text2)',
                             fontSize: '12px', fontWeight: '600', cursor: 'pointer',
                             display: 'flex', alignItems: 'center', gap: '5px',
-                        }}><BarChart3 size={12} /> Standings</button>
+                        }}><BarChart3 size={12} /> {t.v3.nav.standings}</button>
                     </div>
                 </div>
                 {/* Progress bar */}
-                <div style={{ height: '3px', background: 'rgba(255,255,255,0.06)', borderRadius: '2px', overflow: 'hidden' }}>
+                <div style={{ height: '3px', background: 'var(--c-border)', borderRadius: '2px', overflow: 'hidden' }}>
                     <motion.div
                         animate={{ width: `${progressPct}%` }}
                         transition={{ duration: 0.5, ease: 'easeOut' }}

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { RefreshCw, Trash2, CheckCircle } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { getCurrentTranslations } from '../../../../i18n'
+import { useTranslation } from '../../../../i18n'
 import { useWorkspaceStore } from '../../../../stores/workspaceStore'
 import type { GameResult, Team } from '../../../../types'
 import MatchCard from './MatchCard'
@@ -114,8 +114,7 @@ function CrosshatchGrid({ teams, rounds }: CrosshatchProps) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function RoundRobinRounds() {
-    const t = getCurrentTranslations()
-    void t
+    const { t } = useTranslation()
     const activeTournament = useWorkspaceStore(s => s.getActiveTournament())
     const getWorkspaceTeams = useWorkspaceStore(s => s.getWorkspaceTeams)
     const getWorkspacePlayers = useWorkspaceStore(s => s.getWorkspacePlayers)
@@ -192,10 +191,10 @@ export default function RoundRobinRounds() {
                     <RefreshCw size={28} color="white" />
                 </div>
                 <h3 style={{ fontFamily: 'var(--font-head)', fontSize: '20px', fontWeight: '800', color: 'var(--c-text1)', marginBottom: '8px' }}>
-                    No Rounds Yet
+                    {t.v3.common.noRoundsYetTitle}
                 </h3>
                 <p style={{ fontSize: '13px', color: 'var(--c-text3)', marginBottom: '24px', maxWidth: '360px', margin: '0 auto 24px' }}>
-                    Generate the full round-robin schedule for {teams.length} teams.
+                    {teams.length} {t.v3.standings.team}
                 </p>
                 <button onClick={() => generateRounds()} style={{
                     padding: '12px 28px', borderRadius: '10px',
@@ -205,7 +204,7 @@ export default function RoundRobinRounds() {
                     cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '8px',
                     boxShadow: '0 4px 20px rgba(59,130,246,0.4)',
                 }}>
-                    <RefreshCw size={16} /> Generate Schedule
+                    <RefreshCw size={16} /> {t.v3.common.generateSchedule}
                 </button>
             </div>
         )
@@ -226,10 +225,10 @@ export default function RoundRobinRounds() {
                     </div>
                     <div>
                         <h2 style={{ fontFamily: 'var(--font-head)', fontSize: '16px', fontWeight: '800', color: 'var(--c-text1)', margin: 0 }}>
-                            Round Robin
+                            {t.v3.common.roundRobinTitle}
                         </h2>
                         <div style={{ fontSize: '11px', color: 'var(--c-text3)', marginTop: '1px' }}>
-                            {completedMatches} / {totalMatches} matches complete
+                            {completedMatches} / {totalMatches} {t.v3.common.matchesComplete}
                         </div>
                     </div>
                 </div>
@@ -238,13 +237,13 @@ export default function RoundRobinRounds() {
                         onClick={() => setShowGrid(s => !s)}
                         style={{
                             padding: '7px 12px', borderRadius: '8px',
-                            background: showGrid ? 'rgba(59,130,246,0.15)' : 'rgba(255,255,255,0.05)',
+                            background: showGrid ? 'var(--c-purple-l)' : 'var(--c-surface2)',
                             border: '1px solid var(--c-border)',
-                            color: showGrid ? '#3B82F6' : 'var(--c-text3)',
+                            color: showGrid ? '#3B82F6' : 'var(--c-text2)',
                             fontSize: '12px', fontWeight: '600', cursor: 'pointer',
                         }}
                     >
-                        ⊞ Matrix
+                        ⊞ {t.v3.common.matrix}
                     </button>
                     <button onClick={() => { if (confirm('Clear all rounds?')) { clearRounds(); setCurrentRound(0) } }}
                         style={{

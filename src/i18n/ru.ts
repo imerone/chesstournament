@@ -6,13 +6,16 @@
 // No English allowed anywhere in the user-facing application.
 // ============================================================================
 
-export const ru = {
+import { RU_PARITY_PATCH, mergeLocaleTrees } from './v3Parity'
+import { V31_RU_PATCH } from './v31Enhancements'
+
+const baseRu = {
   // ===========================================================================
   // APPLICATION
   // ===========================================================================
   app: {
     name: 'Curius',
-    version: 'Версия 2.0',
+    version: 'Версия 3.0',
   },
 
   // ===========================================================================
@@ -689,6 +692,8 @@ export const ru = {
     registeredUsers: 'Зарегистрированные пользователи',
   },
 } as const
+
+export const ru = mergeLocaleTrees(mergeLocaleTrees(baseRu, RU_PARITY_PATCH), V31_RU_PATCH)
 
 // Type for the localization object
 export type Localization = typeof ru

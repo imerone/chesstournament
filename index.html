@@ -4,8 +4,20 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/png" href="/newlogo.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Curius — Professional chess tournament management platform. Manage teams, pairings, rounds, and results." />
+    <meta name="description" content="Curius — Professional chess tournament management platform. Manage participants, pairings, rounds, standings, and official reports." />
     <title>Curius — Chess Tournament Manager</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('curius-theme');
+          var theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
+          document.documentElement.setAttribute('data-theme', theme);
+          document.documentElement.style.backgroundColor = theme === 'light' ? '#f5f0eb' : '#0d0d14';
+        } catch (e) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">

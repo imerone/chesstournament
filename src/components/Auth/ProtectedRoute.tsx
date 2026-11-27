@@ -16,20 +16,20 @@ export function ProtectedRoute({ children, adminOnly = false }: ProtectedRoutePr
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: '#0a0a0f',
-        color: '#ffffff',
+        backgroundColor: 'var(--bg-page)',
+        color: 'var(--text-primary)',
         height: '100vh',
         fontFamily: "'Inter', sans-serif"
       }}>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px' }}>
           <div className="animate-spin" style={{
-            width: '40px',
-            height: '40px',
+            width: '36px',
+            height: '36px',
             borderRadius: '50%',
-            border: '3px solid rgba(37, 99, 235, 0.1)',
-            borderTopColor: '#2563eb'
+            border: '3px solid var(--border-color)',
+            borderTopColor: 'var(--brand-violet)'
           }} />
-          <div style={{ fontSize: '13px', opacity: 0.6 }}>Loading Curius...</div>
+          <div style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>Loading Curius...</div>
         </div>
       </div>
     )

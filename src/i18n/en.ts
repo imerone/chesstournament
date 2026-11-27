@@ -2,10 +2,13 @@
 // ENGLISH LOCALIZATION
 // ============================================================================
 
-export const en = {
+import { EN_PARITY_PATCH, mergeLocaleTrees } from './v3Parity'
+import { V31_EN_PATCH } from './v31Enhancements'
+
+const baseEn = {
   app: {
     name: 'Curius',
-    version: 'Version 2.0',
+    version: 'Version 3.0',
   },
 
   nav: {
@@ -460,5 +463,7 @@ export const en = {
     registeredUsers: 'Registered Users',
   },
 } as const
+
+export const en = mergeLocaleTrees(mergeLocaleTrees(baseEn, EN_PARITY_PATCH), V31_EN_PATCH)
 
 export type Localization = typeof en

@@ -1,14 +1,14 @@
 import { Link } from 'react-router-dom'
 import { Trophy, Users, UserCircle, Plus, TrendingUp, Calendar, Eye } from 'lucide-react'
-import { getCurrentTranslations } from '../../../i18n'
+import { useTranslation } from '../../../i18n'
 import { useWorkspaceStore } from '../../../stores/workspaceStore'
 
 export default function GlobalHomePage() {
-    const t = getCurrentTranslations()
+    const { t } = useTranslation()
     const activeTournament = useWorkspaceStore((state) => state.getActiveTournament())
     const workspaces = useWorkspaceStore((state) => state.workspaces)
     const globalTeams = useWorkspaceStore((state) => state.globalTeams)
-    const globalPlayers = useWorkspaceStore((state) => state.globalPlayers)
+    const globalParticipants = useWorkspaceStore((state) => state.globalParticipants)
 
     if (activeTournament) {
         return (
@@ -146,7 +146,7 @@ export default function GlobalHomePage() {
                     >
                         <UserCircle size={32} />
                     </div>
-                    <div className="stat-card-value">{globalPlayers.length}</div>
+                    <div className="stat-card-value">{globalParticipants.length}</div>
                     <div className="stat-card-label">{t.nav.players}</div>
                     <Link to="/players" className="btn btn-secondary btn-sm">
                         <Eye size={16} />
@@ -179,15 +179,15 @@ export default function GlobalHomePage() {
                         color: 'var(--text-secondary)',
                         fontSize: '15px'
                     }}>
-                        <li>Create <strong style={{ color: 'var(--text-primary)' }}>Teams</strong> and add <strong style={{ color: 'var(--text-primary)' }}>Players</strong> first</li>
-                        <li>Create a new <strong style={{ color: 'var(--text-primary)' }}>Tournament</strong> and select participating teams</li>
-                        <li>Enter the tournament to generate pairings and manage rounds</li>
+                        <li>{t.v3.common.guideStep1}</li>
+                        <li>{t.v3.common.guideStep2}</li>
+                        <li>{t.v3.common.guideStep3}</li>
                     </ul>
                 </div>
 
                 {/* Recent Activity Placeholder */}
                 <div className="card">
-                    <h4 className="font-bold text-lg text-primary mb-md">Recent Activity</h4>
+                    <h4 className="font-bold text-lg text-primary mb-md">{t.v3.common.recentActivity}</h4>
                     {workspaces.length === 0 ? (
                         <div style={{
                             padding: '32px 16px',
@@ -195,7 +195,7 @@ export default function GlobalHomePage() {
                         }}>
                             <Trophy size={40} style={{ color: 'var(--text-tertiary)', marginBottom: '12px' }} />
                             <p className="text-secondary text-sm" style={{ marginBottom: '16px' }}>
-                                No tournaments yet. Create your first one!
+                                {t.v3.common.noTournamentsYet}
                             </p>
                             <Link to="/tournaments" className="btn btn-primary btn-sm">
                                 <Plus size={16} />
@@ -257,7 +257,7 @@ export default function GlobalHomePage() {
                                             className="btn btn-sm btn-ghost"
                                         >
                                             <Eye size={14} />
-                                            View
+                                            {t.v3.common.view}
                                         </Link>
                                     </div>
                                 )

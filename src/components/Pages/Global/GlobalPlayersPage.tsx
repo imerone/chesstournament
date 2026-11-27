@@ -1,8 +1,9 @@
 import { useState, useMemo } from 'react'
 import { Plus, Edit2, Trash2, UserCircle, Users, Search, ChevronDown, Hash, Shield, Layers } from 'lucide-react'
-import { getCurrentTranslations } from '../../../i18n'
+import { useTranslation } from '../../../i18n'
 import { useWorkspaceStore } from '../../../stores/workspaceStore'
 import type { PlayerInput } from '../../../types'
+import GlobalParticipantsTab from './GlobalParticipantsTab'
 
 // ============================================================================
 // HELPER: consistent team colors
@@ -28,7 +29,7 @@ function getTeamColorByIndex(teams: { id: string }[], teamId: string) {
 // ============================================================================
 
 export default function GlobalPlayersPage() {
-  const t = getCurrentTranslations()
+  const { t } = useTranslation()
   const globalTeams = useWorkspaceStore((state) => state.globalTeams)
   const globalPlayers = useWorkspaceStore((state) => state.globalPlayers)
   const addPlayer = useWorkspaceStore((state) => state.addPlayer)
@@ -41,6 +42,7 @@ export default function GlobalPlayersPage() {
   const [searchQuery, setSearchQuery] = useState('')
   const [filterTeam, setFilterTeam] = useState<string>('all')
   const [viewMode, setViewMode] = useState<'grouped' | 'list'>('grouped')
+  const [rosterTab, setRosterTab] = useState<'participants' | 'team_players'>('participants')
 
   const [form, setForm] = useState<PlayerInput>({
     teamId: '',
@@ -152,10 +154,9 @@ export default function GlobalPlayersPage() {
     return next
   }
 
-  return (
-    <div className="animate-fade-in">
-      {/* Page Header */}
-      <div className="flex justify-between items-center mb-xl">
+  const headerAndTabs = (
+    <>
+      <div className="flex justify-between items-center mb-md">
         <div>
           <h2 style={{
             fontSize: '32px',
@@ -164,19 +165,59 @@ export default function GlobalPlayersPage() {
             marginBottom: '8px',
             letterSpacing: '-0.02em'
           }}>
-            {t.player.title}
+            {rosterTab === 'participants' ? (t.v3?.participants?.tabTitle || 'Participants Directory') : t.player.title}
           </h2>
           <p className="text-secondary" style={{ fontSize: '15px' }}>{t.player.subtitle}</p>
         </div>
+        {rosterTab === 'team_players' && (
+          <div className="flex gap-sm flex-wrap">
+            <button
+              className="btn btn-primary btn-lg shadow-brand"
+              onClick={() => openModal()}
+              disabled={globalTeams.length === 0}
+            >
+              <Plus size={20} />
+              {t.player.add}
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="flex gap-sm mb-lg" style={{ borderBottom: '1px solid var(--border-light)', paddingBottom: '12px' }}>
         <button
-          className="btn btn-primary btn-lg shadow-brand"
-          onClick={() => openModal()}
-          disabled={globalTeams.length === 0}
+          type="button"
+          className={`btn btn-sm ${rosterTab === 'participants' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setRosterTab('participants')}
+          data-testid="tab-global-participants"
         >
-          <Plus size={20} />
-          {t.player.add}
+          <Users size={14} />
+          {t.v3?.participants?.tabTitle || 'Global Players'}
+        </button>
+        <button
+          type="button"
+          className={`btn btn-sm ${rosterTab === 'team_players' ? 'btn-primary' : 'btn-ghost'}`}
+          onClick={() => setRosterTab('team_players')}
+          data-testid="tab-team-players"
+        >
+          <Shield size={14} />
+          {t.v3?.participants?.teamPlayersTab || 'Team Players (Desks)'}
         </button>
       </div>
+    </>
+  )
+
+  if (rosterTab === 'participants') {
+    return (
+      <div className="animate-fade-in">
+        {headerAndTabs}
+        <GlobalParticipantsTab />
+      </div>
+    )
+  }
+
+  return (
+    <div className="animate-fade-in">
+      {headerAndTabs}
 
       {/* Stats Bar */}
       <div style={{

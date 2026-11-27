@@ -33,6 +33,8 @@ import type {
   PlayerStanding,
   DeskStandings,
 } from '../types'
+import { computeSwissScores } from './swiss'
+import { calculateAllTiebreaks, compareTiebreaks } from './swissTiebreaks'
 
 export type StandingsMode = 'locked' | 'all'
 
@@ -50,10 +52,19 @@ function pickRounds(rounds: Round[], mode: StandingsMode): Round[] {
  */
 export function getWhitePoints(result: GameResult | null): number {
   switch (result) {
-    case '1-0': return 1    // White wins
-    case '0-1': return 0    // Black wins
-    case '0.5-0.5': return 0.5 // Draw
-    default: return 0    // No result yet
+    case '1-0':
+    case '1-0F':
+    case 'BYE':
+      return 1
+    case '0.5-0.5':
+      return 0.5
+    case '0-1':
+    case '0-1F':
+    case '0-0F':
+    case 'UNPLAYED':
+    case 'DISPUTED':
+    default:
+      return 0
   }
 }
 
@@ -62,25 +73,34 @@ export function getWhitePoints(result: GameResult | null): number {
  */
 export function getBlackPoints(result: GameResult | null): number {
   switch (result) {
-    case '1-0': return 0    // White wins
-    case '0-1': return 1    // Black wins
-    case '0.5-0.5': return 0.5 // Draw
-    default: return 0    // No result yet
+    case '0-1':
+    case '0-1F':
+      return 1
+    case '0.5-0.5':
+      return 0.5
+    case '1-0':
+    case '1-0F':
+    case '0-0F':
+    case 'BYE':
+    case 'UNPLAYED':
+    case 'DISPUTED':
+    default:
+      return 0
   }
 }
 
 /**
- * Check if a result counts as a win for white
+ * Check if a result counts as a win for white (board or forfeit)
  */
 export function isWhiteWin(result: GameResult | null): boolean {
-  return result === '1-0'
+  return result === '1-0' || result === '1-0F'
 }
 
 /**
- * Check if a result counts as a win for black
+ * Check if a result counts as a win for black (board or forfeit)
  */
 export function isBlackWin(result: GameResult | null): boolean {
-  return result === '0-1'
+  return result === '0-1' || result === '0-1F'
 }
 
 /**
@@ -88,6 +108,20 @@ export function isBlackWin(result: GameResult | null): boolean {
  */
 export function isDraw(result: GameResult | null): boolean {
   return result === '0.5-0.5'
+}
+
+/**
+ * Check if a result represents a forfeit
+ */
+export function isForfeitResult(result: GameResult | null): boolean {
+  return result === '1-0F' || result === '0-1F' || result === '0-0F'
+}
+
+/**
+ * Check if a game was definitively resolved (not null, not DISPUTED)
+ */
+export function isResolvedResult(result: GameResult | null): boolean {
+  return result !== null && result !== 'DISPUTED'
 }
 
 // ============================================================================
@@ -157,7 +191,7 @@ export function calculateTeamStandings(
 
       // Process games for TBs and Game Points
       for (const game of match.games) {
-        if (game.result === null) continue
+        if (!isResolvedResult(game.result) || game.result === 'UNPLAYED') continue
         matchPlayed = true
 
         const whitePlayer = playerMap.get(game.whitePlayerId)
@@ -179,18 +213,21 @@ export function calculateTeamStandings(
           gamesA += ptsBlack; gamesB += ptsWhite
         }
 
-        // Board Results Summation (The "sum" requested by user)
+        // Board Results Summation
         whiteStats.played++
         blackStats.played++
-        if (ptsWhite === 1) {
+        if (isWhiteWin(game.result)) {
           whiteStats.totalWins++
           blackStats.losses++
-        } else if (ptsWhite === 0.5) {
-          whiteStats.draws++
-          blackStats.draws++
-        } else {
+        } else if (isBlackWin(game.result)) {
           whiteStats.losses++
           blackStats.totalWins++
+        } else if (isDraw(game.result)) {
+          whiteStats.draws++
+          blackStats.draws++
+        } else if (game.result === '0-0F') {
+          whiteStats.losses++
+          blackStats.losses++
         }
 
         // TB-Desk
@@ -315,7 +352,7 @@ export function calculateIndividualStandings(
     for (const match of round.matches) {
       if (match.awayTeamId === null) continue
       for (const game of match.games) {
-        if (game.result === null) continue
+        if (!isResolvedResult(game.result) || game.result === 'UNPLAYED') continue
 
         const wP = playerStats.get(game.whitePlayerId)
         const bP = playerStats.get(game.blackPlayerId)
@@ -484,7 +521,7 @@ export function getTournamentStatistics(
       for (const game of match.games) {
         totalGames++
 
-        if (game.result !== null) {
+        if (game.result !== null && game.result !== 'DISPUTED') {
           completedGames++
 
           switch (game.result) {
@@ -496,6 +533,20 @@ export function getTournamentStatistics(
               break
             case '0.5-0.5':
               draws++
+              break
+            case '1-0F':
+              whiteWins++
+              forfeits++
+              break
+            case '0-1F':
+              blackWins++
+              forfeits++
+              break
+            case '0-0F':
+              forfeits++
+              break
+            case 'UNPLAYED':
+            case 'BYE':
               break
           }
         }
@@ -524,13 +575,9 @@ export function getTournamentStatistics(
 export function calculateSwissTeamStandings(
   tournament: Tournament,
   teams: Team[],
-  _players: Player[],
+  players: Player[],
   mode: StandingsMode = 'locked'
 ): TeamStanding[] {
-  // Import Swiss modules dynamically to avoid circular deps
-  const { computeSwissScores } = require('./swiss')
-  const { calculateAllTiebreaks, compareTiebreaks } = require('./swissTiebreaks')
-
   const relevantRounds = pickRounds(tournament.rounds, mode)
 
   // Create a tournament object with only relevant rounds
@@ -540,10 +587,10 @@ export function calculateSwissTeamStandings(
   }
 
   // Compute Swiss scores
-  const scores = computeSwissScores(tournamentForCalc, teams)
+  const scores = computeSwissScores(tournamentForCalc, teams, players)
 
   // Calculate all tiebreaks
-  const tiebreaks = calculateAllTiebreaks(tournamentForCalc, teams)
+  const tiebreaks = calculateAllTiebreaks(tournamentForCalc, teams, players)
 
   // Get tiebreak order from config
   const tiebreakOrder = tournament.swiss?.tiebreakOrder ||
@@ -646,7 +693,7 @@ export function calculateKnockoutStandings(
         const homeStats = teamMatchStats.get(match.homeTeamId)
         const awayStats = teamMatchStats.get(match.awayTeamId)
 
-        if (game.result === '1-0') { // White wins
+        if (game.result === '1-0' || game.result === '1-0F' || game.result === 'BYE') { // White wins
           if (isHomeWhite) {
             homePoints += 1
             if (homeStats) { homeStats.boardWins++; homeStats.boardPlayed++ }
@@ -656,7 +703,7 @@ export function calculateKnockoutStandings(
             if (awayStats) { awayStats.boardWins++; awayStats.boardPlayed++ }
             if (homeStats) { homeStats.boardLosses++; homeStats.boardPlayed++ }
           }
-        } else if (game.result === '0-1') { // Black wins
+        } else if (game.result === '0-1' || game.result === '0-1F') { // Black wins
           if (isHomeWhite) {
             awayPoints += 1
             if (awayStats) { awayStats.boardWins++; awayStats.boardPlayed++ }
@@ -666,7 +713,7 @@ export function calculateKnockoutStandings(
             if (homeStats) { homeStats.boardWins++; homeStats.boardPlayed++ }
             if (awayStats) { awayStats.boardLosses++; awayStats.boardPlayed++ }
           }
-        } else { // Draw
+        } else if (game.result === '0.5-0.5') { // Draw
           homePoints += 0.5
           awayPoints += 0.5
           if (homeStats) { homeStats.boardDraws++; homeStats.boardPlayed++ }
