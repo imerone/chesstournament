@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import jsQR from 'jsqr'
@@ -12,7 +12,13 @@ import {
   resolvePublicSpectatorOrigin,
 } from '../spectatorDisplay'
 import { ensureWorkspacePublicCodes, isValidPublicCode } from '../publicIds'
-import { getPublicTournamentFromDb, sanitizePublicTournamentPayload, savePublicTournamentToDb } from '../../../api/_lib/publicDb'
+import {
+  getDbProviderStatus,
+  getPublicTournamentFromDb,
+  readPublicTournamentFromDb,
+  sanitizePublicTournamentPayload,
+  savePublicTournamentToDb,
+} from '../../../api/_lib/publicDb'
 import type { Participant, Tournament } from '../../types'
 
 /**
@@ -281,5 +287,132 @@ describe('QR Code Production Scannability (Short URLs + Public Codes + Shared DB
     const resWithLan = resolvePublicSpectatorOrigin('http://192.168.123.11:5173')
     expect(resWithLan.isLocalhost).toBe(false)
     expect(resWithLan.origin).toBe('http://192.168.123.11:5173')
+  })
+
+  describe('Supabase provider priority, sanitization, and safe error handling', () => {
+    const ENV_KEYS = [
+      'VERCEL',
+      'KV_REST_API_URL',
+      'KV_REST_API_TOKEN',
+      'UPSTASH_REDIS_REST_URL',
+      'UPSTASH_REDIS_REST_TOKEN',
+      'SUPABASE_URL',
+      'SUPABASE_SERVICE_ROLE_KEY',
+      'POSTGRES_URL',
+      'DATABASE_URL',
+    ] as const
+    const originalEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]])) as Record<string, string | undefined>
+
+    const clearDbEnv = () => {
+      for (const k of ENV_KEYS) delete process.env[k]
+    }
+
+    afterEach(() => {
+      for (const k of ENV_KEYS) {
+        if (originalEnv[k] === undefined) delete process.env[k]
+        else process.env[k] = originalEnv[k]
+      }
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    })
+
+    it('prioritizes Supabase over POSTGRES_URL while preserving Upstash and standalone Postgres precedence', () => {
+      clearDbEnv()
+      process.env.VERCEL = '1'
+      expect(getDbProviderStatus()).toEqual({ provider: 'none', databaseConfigured: false })
+
+      process.env.POSTGRES_URL = 'postgresql://user:pass@db.example.com:5432/postgres'
+      expect(getDbProviderStatus()).toEqual({ provider: 'postgres', databaseConfigured: true })
+
+      // Vercel Supabase integration often supplies BOTH POSTGRES_URL and SUPABASE_*; Supabase must win
+      process.env.SUPABASE_URL = 'https://projref.supabase.co'
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig'
+      expect(getDbProviderStatus()).toEqual({ provider: 'supabase', databaseConfigured: true })
+
+      // Upstash Redis remains highest precedence when configured
+      process.env.UPSTASH_REDIS_REST_URL = 'https://redis.upstash.io'
+      process.env.UPSTASH_REDIS_REST_TOKEN = 'upstash-token-secret'
+      expect(getDbProviderStatus()).toEqual({ provider: 'upstash-redis', databaseConfigured: true })
+    })
+
+    it('writes to and reads from Supabase REST cleanly while sanitizing reads and redacting errors', async () => {
+      clearDbEnv()
+      process.env.VERCEL = '1'
+      const secretUrl = 'https://myproj.supabase.co'
+      const secretKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.supersecretpayload.signaturesig'
+      process.env.SUPABASE_URL = secretUrl
+      process.env.SUPABASE_SERVICE_ROLE_KEY = secretKey
+
+      const fetchMock = vi.fn()
+      vi.stubGlobal('fetch', fetchMock)
+
+      // 1) Successful upsert
+      fetchMock.mockResolvedValueOnce(new Response('', { status: 201 }))
+      const saveRes = await savePublicTournamentToDb('SUP777', {
+        tournamentCode: 'SUP777',
+        tournamentName: 'Supabase Cup',
+        tournamentId: 'secret-uuid',
+        players: [{ playerCode: 'PLY111', fullName: 'Ali', studentId: 'SID-01', email: 'ali@test.edu', points: 2 }],
+      })
+      expect(saveRes.ok).toBe(true)
+      expect(saveRes.provider).toBe('supabase')
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      const [postUrl, postInit] = fetchMock.mock.calls[0] as [string, RequestInit]
+      expect(postUrl).toBe(`${secretUrl}/rest/v1/curius_public_tournaments?on_conflict=public_code`)
+      expect(postInit.method).toBe('POST')
+      const postedBody = JSON.parse(String(postInit.body)) as { public_code: string; payload: Record<string, unknown> }
+      expect(postedBody.public_code).toBe('SUP777')
+      expect(JSON.stringify(postedBody.payload)).not.toContain('secret-uuid')
+      expect(JSON.stringify(postedBody.payload)).not.toContain('SID-01')
+
+      // 2) Read re-sanitizes upstream rows defensively (even if legacy/manual DB row kept forbidden keys)
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([
+            {
+              updated_at: '2026-11-27T12:00:00Z',
+              payload: {
+                tournamentCode: 'SUP777',
+                tournamentName: 'Supabase Cup',
+                id: 'legacy-internal-id',
+                players: [{ playerCode: 'PLY111', fullName: 'Ali', participantId: 'legacy-pid', phone: '+77770001122', points: 2 }],
+              },
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      const readRes = await readPublicTournamentFromDb('sup777')
+      expect(readRes.ok).toBe(true)
+      expect(readRes.upstreamError).toBeUndefined()
+      expect(readRes.entry).not.toBeNull()
+      expect(readRes.entry!.tournament.tournamentCode).toBe('SUP777')
+      expect(JSON.stringify(readRes.entry)).not.toContain('legacy-internal-id')
+      expect(JSON.stringify(readRes.entry)).not.toContain('legacy-pid')
+      expect(JSON.stringify(readRes.entry)).not.toContain('+77770001122')
+
+      // 3) Missing-table error returns helpful schema message with zero secrets
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ code: 'PGRST205', message: "Could not find the table 'public.curius_public_tournaments' in the schema cache" }),
+          { status: 404, headers: { 'Content-Type': 'application/json' } }
+        )
+      )
+      const missingTbl = await readPublicTournamentFromDb('SUP777')
+      expect(missingTbl.ok).toBe(false)
+      expect(missingTbl.upstreamError).toBe(true)
+      expect(missingTbl.error).toContain('curius_public_tournaments')
+      expect(missingTbl.error).not.toContain(secretKey)
+      expect(missingTbl.error).not.toContain('myproj.supabase.co')
+
+      // 4) Network throw containing raw URL/token never leaks credentials
+      fetchMock.mockRejectedValueOnce(new Error(`fetch failed at ${secretUrl}/rest/v1 with Bearer ${secretKey}`))
+      const netErr = await savePublicTournamentToDb('SUP777', { tournamentCode: 'SUP777', tournamentName: 'X', players: [] })
+      expect(netErr.ok).toBe(false)
+      expect(netErr.upstreamError).toBe(true)
+      expect(netErr.error).not.toContain(secretKey)
+      expect(netErr.error).not.toContain('myproj.supabase.co')
+      expect(netErr.error).not.toContain('supersecretpayload')
+    })
   })
 })

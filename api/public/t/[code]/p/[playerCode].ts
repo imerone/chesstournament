@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { getDbProviderStatus, getPublicTournamentFromDb } from '../../../../_lib/publicDb.js'
+import { getDbProviderStatus, readPublicTournamentFromDb } from '../../../../_lib/publicDb.js'
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader('Access-Control-Allow-Origin', '*')
@@ -28,13 +28,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     })
   }
 
-  const entry = await getPublicTournamentFromDb(code)
-  if (!entry) {
+  const lookup = await readPublicTournamentFromDb(code)
+  if (lookup.upstreamError) {
+    return res.status(502).json({
+      ok: false,
+      relay: true,
+      provider: lookup.provider,
+      error: lookup.error || 'Database lookup failed',
+    })
+  }
+  if (!lookup.entry) {
     return res.status(404).json({ ok: false, relay: true, error: 'Tournament not found' })
   }
 
-  const players = Array.isArray(entry.tournament.players)
-    ? (entry.tournament.players as Array<Record<string, unknown>>)
+  const players = Array.isArray(lookup.entry.tournament.players)
+    ? (lookup.entry.tournament.players as Array<Record<string, unknown>>)
     : []
   const matched = players.find((p) => String(p.playerCode || '').toUpperCase() === playerCode) || null
   if (!matched) {
@@ -44,8 +52,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   return res.status(200).json({
     ok: true,
     relay: true,
-    updatedAt: entry.updatedAt,
-    tournament: entry.tournament,
+    updatedAt: lookup.entry.updatedAt,
+    tournament: lookup.entry.tournament,
     player: matched,
   })
 }

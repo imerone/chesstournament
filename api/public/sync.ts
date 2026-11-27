@@ -29,7 +29,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     const result = await savePublicTournamentToDb(code, payload)
     if (!result.ok) {
-      const status = result.provider === 'none' ? 503 : 400
+      const status = result.provider === 'none' ? 503 : result.upstreamError ? 502 : 400
       return res.status(status).json({
         ok: false,
         relay: true,

@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 import os from 'os'
@@ -6,9 +6,33 @@ import type { IncomingMessage, ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
 import {
   getDbProviderStatus,
-  getPublicTournamentFromDb,
+  readPublicTournamentFromDb,
   savePublicTournamentToDb,
 } from './api/_lib/publicDb'
+
+const SERVER_DB_ENV_KEYS = [
+  'SUPABASE_URL',
+  'SUPABASE_SERVICE_ROLE_KEY',
+  'POSTGRES_URL',
+  'DATABASE_URL',
+  'KV_REST_API_URL',
+  'KV_REST_API_TOKEN',
+  'UPSTASH_REDIS_REST_URL',
+  'UPSTASH_REDIS_REST_TOKEN',
+] as const
+
+/**
+ * Loads DB credentials from `.env` / `.env.local` exclusively into Node's `process.env`
+ * for Vite's dev/preview server middleware, keeping secrets out of frontend client bundles.
+ */
+function loadServerDbEnv(mode: string): void {
+  const loaded = loadEnv(mode, process.cwd(), '')
+  for (const key of SERVER_DB_ENV_KEYS) {
+    if (!process.env[key] && loaded[key]) {
+      process.env[key] = loaded[key]
+    }
+  }
+}
 
 function getPreferredLanIps(): string[] {
   const ifaces = os.networkInterfaces()
@@ -128,7 +152,8 @@ function curiusPublicApiPlugin(): Plugin {
             }
             const result = await savePublicTournamentToDb(code, payload)
             if (!result.ok) {
-              return sendJson(res, result.provider === 'none' ? 503 : 400, {
+              const status = result.provider === 'none' ? 503 : result.upstreamError ? 502 : 400
+              return sendJson(res, status, {
                 ok: false,
                 relay: true,
                 provider: result.provider,
@@ -153,20 +178,27 @@ function curiusPublicApiPlugin(): Plugin {
       const playerMatch = pathname.match(/^\/api\/public\/t\/([A-Za-z0-9_-]+)\/p\/([A-Za-z0-9_-]+)\/?$/)
       if (playerMatch && req.method === 'GET') {
         void (async () => {
+          const status = getDbProviderStatus()
+          if (!status.databaseConfigured) {
+            return sendJson(res, 503, { ok: false, relay: true, databaseConfigured: false, error: 'Shared database is not configured.' })
+          }
           const code = decodeURIComponent(playerMatch[1]).toUpperCase()
           const pCode = decodeURIComponent(playerMatch[2]).toUpperCase()
-          const entry = await getPublicTournamentFromDb(code)
-          if (!entry) return sendJson(res, 404, { ok: false, relay: true, error: 'Tournament not found' })
-          const players = Array.isArray(entry.tournament.players)
-            ? (entry.tournament.players as Array<Record<string, unknown>>)
+          const lookup = await readPublicTournamentFromDb(code)
+          if (lookup.upstreamError) {
+            return sendJson(res, 502, { ok: false, relay: true, provider: lookup.provider, error: lookup.error || 'Database lookup failed' })
+          }
+          if (!lookup.entry) return sendJson(res, 404, { ok: false, relay: true, error: 'Tournament not found' })
+          const players = Array.isArray(lookup.entry.tournament.players)
+            ? (lookup.entry.tournament.players as Array<Record<string, unknown>>)
             : []
           const player = players.find((p) => String(p.playerCode || '').toUpperCase() === pCode) || null
           if (!player) return sendJson(res, 404, { ok: false, relay: true, error: 'Player not found' })
           return sendJson(res, 200, {
             ok: true,
             relay: true,
-            updatedAt: entry.updatedAt,
-            tournament: entry.tournament,
+            updatedAt: lookup.entry.updatedAt,
+            tournament: lookup.entry.tournament,
             player,
           })
         })()
@@ -176,14 +208,21 @@ function curiusPublicApiPlugin(): Plugin {
       const tourMatch = pathname.match(/^\/api\/public\/t\/([A-Za-z0-9_-]+)\/?$/)
       if (tourMatch && req.method === 'GET') {
         void (async () => {
+          const status = getDbProviderStatus()
+          if (!status.databaseConfigured) {
+            return sendJson(res, 503, { ok: false, relay: true, databaseConfigured: false, error: 'Shared database is not configured.' })
+          }
           const code = decodeURIComponent(tourMatch[1]).toUpperCase()
-          const entry = await getPublicTournamentFromDb(code)
-          if (!entry) return sendJson(res, 404, { ok: false, relay: true, error: 'Tournament not found' })
+          const lookup = await readPublicTournamentFromDb(code)
+          if (lookup.upstreamError) {
+            return sendJson(res, 502, { ok: false, relay: true, provider: lookup.provider, error: lookup.error || 'Database lookup failed' })
+          }
+          if (!lookup.entry) return sendJson(res, 404, { ok: false, relay: true, error: 'Tournament not found' })
           return sendJson(res, 200, {
             ok: true,
             relay: true,
-            updatedAt: entry.updatedAt,
-            tournament: entry.tournament,
+            updatedAt: lookup.entry.updatedAt,
+            tournament: lookup.entry.tournament,
           })
         })()
         return
@@ -196,9 +235,11 @@ function curiusPublicApiPlugin(): Plugin {
   return {
     name: 'curius-public-api',
     configureServer(server) {
+      loadServerDbEnv(server.config.mode)
       attachRoutes(server.middlewares, () => server.httpServer, server.config.server.port || 5173)
     },
     configurePreviewServer(server) {
+      loadServerDbEnv(server.config.mode)
       attachRoutes(server.middlewares, () => server.httpServer, 4173)
     },
   }
