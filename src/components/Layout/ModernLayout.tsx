@@ -23,7 +23,7 @@ import {
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useTranslation, type Language } from '../../i18n'
 import { getBrandingConfig, resolveBrandingTemplate } from '../../lib/branding'
-import { buildPublicSpectatorRoster, publishPublicRosterSnapshot } from '../../lib/spectatorDisplay'
+import { buildPublicSpectatorRoster, publishPublicTournament } from '../../lib/spectatorDisplay'
 import { useAuth } from '../../hooks/useAuth'
 import { useIsMobile } from '../../hooks/useMobile'
 import CommandPalette from '../Common/CommandPalette'
@@ -64,12 +64,12 @@ export default function ModernLayout() {
   const globalTeams = useWorkspaceStore((state) => state.globalTeams)
   const globalPlayers = useWorkspaceStore((state) => state.globalPlayers)
 
-  // Publish sanitized public snapshot to LAN relay automatically when inside an active tournament
+  // Publish sanitized public snapshot to shared database automatically when inside an active tournament
   useEffect(() => {
     if (!activeTournament) return
     const timer = window.setTimeout(() => {
       const roster = buildPublicSpectatorRoster(activeTournament, globalParticipants, globalTeams, globalPlayers)
-      void publishPublicRosterSnapshot(activeTournament.id, roster)
+      void publishPublicTournament(roster)
     }, 250)
     return () => window.clearTimeout(timer)
   }, [activeTournament, globalParticipants, globalTeams, globalPlayers])

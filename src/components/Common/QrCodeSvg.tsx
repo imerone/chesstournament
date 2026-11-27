@@ -1,17 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { QRCodeCanvas, QRCodeSVG } from 'qrcode.react'
-import { AlertTriangle, Check, Copy, Download, ExternalLink, QrCode, Wifi } from 'lucide-react'
+import { AlertTriangle, Check, Copy, Database, Download, ExternalLink, QrCode } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import {
   buildPublicSpectatorRoster,
   buildSpectatorRelativePath,
   buildSpectatorUrl,
+  fetchPublicDbHealth,
   fetchPublicRelayInfo,
   getSavedPublicOrigin,
-  publishPublicRosterSnapshot,
+  publishPublicTournament,
   resolvePublicSpectatorOrigin,
   savePublicOrigin,
+  type PublicDbHealthStatus,
   type PublicRelayInfo,
 } from '../../lib/spectatorDisplay'
 import type { Participant, Player, Team, Tournament } from '../../types'
@@ -87,7 +89,7 @@ interface PublicQrSharePanelProps {
   participants: Participant[]
   teams: Team[]
   players: Player[]
-  playerId?: string | null
+  playerCode?: string | null
   accentHex: string
   qrSize?: number
   compact?: boolean
@@ -95,17 +97,17 @@ interface PublicQrSharePanelProps {
 }
 
 /**
- * Full QR sharing panel for tournament screens & dashboard:
- * - Resolves non-localhost LAN/public origin via /api/public-info or saved setting
- * - Syncs PII-stripped public snapshots to the LAN relay and provides portable offline fallback
- * - Supports high-res 512px PNG and vector SVG downloads
+ * Clean Short-URL Public QR Sharing Panel:
+ * - Generates minimal short URLs (`/s/ABC123` or `/s/ABC123/p/XYZ789`) with zero hash bloat
+ * - Saves tournament public statistics directly into shared persistent DB (`/api/public/sync`)
+ * - Resolves non-localhost LAN/public origin and exposes PNG (512px) & SVG downloads
  */
 export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
   tournament,
   participants,
   teams,
   players,
-  playerId = null,
+  playerCode = null,
   accentHex,
   qrSize = 112,
   compact = false,
@@ -116,7 +118,9 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
   const canvasWrapRef = useRef<HTMLDivElement | null>(null)
 
   const [relayInfo, setRelayInfo] = useState<PublicRelayInfo | null>(null)
-  const [relayActive, setRelayActive] = useState<boolean>(false)
+  const [dbHealth, setDbHealth] = useState<PublicDbHealthStatus | null>(null)
+  const [dbSynced, setDbSynced] = useState(false)
+  const [syncError, setSyncError] = useState<string | null>(null)
   const [customInput, setCustomInput] = useState<string>(() => getSavedPublicOrigin())
   const [savedOriginTick, setSavedOriginTick] = useState(0)
   const [copied, setCopied] = useState(false)
@@ -130,29 +134,31 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
   useEffect(() => {
     let cancelled = false
     void fetchPublicRelayInfo().then((info) => {
-      if (!cancelled && info) {
-        setRelayInfo(info)
-        setRelayActive(true)
-      }
+      if (!cancelled && info) setRelayInfo(info)
+    })
+    void fetchPublicDbHealth().then((health) => {
+      if (!cancelled && health) setDbHealth(health)
     })
     return () => {
       cancelled = true
     }
   }, [])
 
-  // Keep server relay snapshot synchronized whenever tournament results or roster change
+  // Persist sanitized public statistics into shared database automatically whenever roster updates
   useEffect(() => {
     let cancelled = false
     const timer = window.setTimeout(() => {
-      void publishPublicRosterSnapshot(tournament.id, roster).then((ok) => {
-        if (!cancelled) setRelayActive(ok)
+      void publishPublicTournament(roster).then((res) => {
+        if (cancelled) return
+        setDbSynced(res.ok)
+        setSyncError(res.ok ? null : res.error || 'Sync failed')
       })
-    }, 120)
+    }, 100)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [tournament.id, roster])
+  }, [roster])
 
   const preferredLanOrigin = relayInfo?.lanAccessible ? relayInfo.preferredOrigin : null
   const resolved = useMemo(() => {
@@ -163,29 +169,27 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
   const qrUrl = useMemo(
     () =>
       buildSpectatorUrl({
-        tournamentId: tournament.id,
-        playerId,
+        tournamentCode: roster.tournamentCode,
+        playerCode,
         origin: resolved.origin,
-        portableRoster: roster,
-        // Embed compressed PII-free snapshot inside URL only when no relay server is available
-        includePortableFallback: !relayActive,
       }),
-    [tournament.id, playerId, resolved.origin, roster, relayActive]
+    [roster.tournamentCode, playerCode, resolved.origin]
   )
 
-  const relativePath = buildSpectatorRelativePath(tournament.id, playerId)
-  const slug = (tournament.name || 'tournament')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 32) || 'curius'
+  const relativePath = buildSpectatorRelativePath(roster.tournamentCode, playerCode)
+  const slug =
+    (tournament.name || 'tournament')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 32) || 'curius'
 
   const handleDownloadSvg = () => {
     const svgEl = svgWrapRef.current?.querySelector('svg')
     if (!svgEl) return
     const content = serializeSvgElement(svgEl)
     const blob = new Blob([content], { type: 'image/svg+xml;charset=utf-8' })
-    triggerFileDownload(blob, `${slug}-qr.svg`)
+    triggerFileDownload(blob, `${slug}-${roster.tournamentCode}-qr.svg`)
   }
 
   const handleDownloadPng = () => {
@@ -193,9 +197,9 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
     if (!canvasEl) return
     try {
       const dataUrl = canvasEl.toDataURL('image/png')
-      triggerFileDownload(dataUrl, `${slug}-qr.png`)
+      triggerFileDownload(dataUrl, `${slug}-${roster.tournamentCode}-qr.png`)
     } catch {
-      // Ignore canvas security restrictions in synthetic environments
+      // Ignore synthetic canvas restrictions
     }
   }
 
@@ -216,6 +220,9 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
   }
 
   const isSidebar = variant === 'sidebar'
+  const showDbConfigWarning =
+    (dbHealth && !dbHealth.databaseConfigured) ||
+    (syncError && syncError.includes('DATABASE_NOT_CONFIGURED'))
 
   return (
     <div
@@ -231,7 +238,7 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
         boxShadow: isSidebar ? '0 4px 16px rgba(15, 23, 42, 0.06)' : undefined,
       }}
     >
-      {/* Offscreen high-resolution 512px canvas for clean crisp PNG downloads */}
+      {/* Offscreen 512px canvas for crisp printable PNG download */}
       <div
         ref={canvasWrapRef}
         style={{ position: 'absolute', width: 0, height: 0, overflow: 'hidden', pointerEvents: 'none' }}
@@ -268,6 +275,7 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
             </div>
 
             <span
+              data-testid="qr-sync-status-badge"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -276,12 +284,12 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                 fontWeight: 700,
                 padding: '3px 10px',
                 borderRadius: '999px',
-                backgroundColor: relayActive ? 'var(--success-light)' : 'var(--info-light)',
-                color: relayActive ? 'var(--success)' : 'var(--info)',
+                backgroundColor: dbSynced ? 'var(--success-light)' : 'var(--warning-light)',
+                color: dbSynced ? 'var(--success)' : '#b45309',
               }}
             >
-              <Wifi size={11} />
-              {relayActive ? t.v3.liveHall.relayLiveBadge : t.v3.liveHall.portableQrBadge}
+              <Database size={11} />
+              {dbSynced ? t.v3.liveHall.relayLiveBadge : t.v3.liveHall.portableQrBadge}
             </span>
           </div>
 
@@ -294,7 +302,8 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
               backgroundColor: 'var(--bg-surface-secondary)',
               border: '1px solid var(--border-color)',
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-              fontSize: '11px',
+              fontSize: '12px',
+              fontWeight: 700,
               color: 'var(--text-primary)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -306,7 +315,6 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
             {qrUrl}
           </div>
 
-          {/* Action Buttons: PNG, SVG, Copy, Open */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px' }}>
               <button
@@ -354,6 +362,16 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
               <ExternalLink size={14} /> {t.v3.liveHall.openPublicStats}
             </Link>
           </div>
+
+          {showDbConfigWarning && (
+            <div
+              data-testid="qr-db-warning"
+              style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', color: 'var(--error)', fontWeight: 600, fontSize: '11px', lineHeight: 1.35 }}
+            >
+              <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: '1px' }} />
+              <span>{t.v3.liveHall.dbNotConfiguredWarning}</span>
+            </div>
+          )}
 
           {(resolved.isLocalhost || (relayInfo?.lanOrigins && relayInfo.lanOrigins.length > 0)) && (
             <div style={{ paddingTop: '8px', borderTop: '1px solid var(--border-color)', fontSize: '11px' }}>
@@ -451,6 +469,7 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                     {t.v3.liveHall.qrTitle}
                   </span>
                   <span
+                    data-testid="qr-sync-status-badge"
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -459,12 +478,12 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                       fontWeight: 700,
                       padding: '2px 8px',
                       borderRadius: '999px',
-                      backgroundColor: relayActive ? 'var(--success-light)' : 'var(--info-light)',
-                      color: relayActive ? 'var(--success)' : 'var(--info)',
+                      backgroundColor: dbSynced ? 'var(--success-light)' : 'var(--warning-light)',
+                      color: dbSynced ? 'var(--success)' : '#b45309',
                     }}
                   >
-                    <Wifi size={11} />
-                    {relayActive ? t.v3.liveHall.relayLiveBadge : t.v3.liveHall.portableQrBadge}
+                    <Database size={11} />
+                    {dbSynced ? t.v3.liveHall.relayLiveBadge : t.v3.liveHall.portableQrBadge}
                   </span>
                 </div>
 
@@ -482,7 +501,8 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                     backgroundColor: 'var(--bg-surface-secondary)',
                     border: '1px solid var(--border-color)',
                     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                    fontSize: '11px',
+                    fontSize: '12px',
+                    fontWeight: 700,
                     color: 'var(--text-primary)',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -495,7 +515,6 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
               </div>
             </div>
 
-            {/* Actions: PNG / SVG Download, Copy, Open Lookup */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', flexShrink: 0 }}>
               <button
                 type="button"
@@ -537,7 +556,16 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
             </div>
           </div>
 
-          {/* Warning & Quick LAN / Custom Public URL Configuration when on localhost */}
+          {showDbConfigWarning && (
+            <div
+              data-testid="qr-db-warning"
+              style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--error)', fontWeight: 600, fontSize: '12px' }}
+            >
+              <AlertTriangle size={14} style={{ flexShrink: 0 }} />
+              <span>{t.v3.liveHall.dbNotConfiguredWarning}</span>
+            </div>
+          )}
+
           {(resolved.isLocalhost || (relayInfo?.lanOrigins && relayInfo.lanOrigins.length > 0)) && (
             <div
               style={{

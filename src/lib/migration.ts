@@ -16,6 +16,7 @@ import type {
   TournamentPreset,
 } from '../types'
 import { PRESIDENTS_CUP_TIEBREAK_ORDER } from './presets'
+import { ensureWorkspacePublicCodes } from './publicIds'
 
 export const CURRENT_STORAGE_VERSION = 3
 
@@ -144,14 +145,21 @@ export function migrateWorkspacePayload(raw: any): {
       }
     })
 
+  const coded = ensureWorkspacePublicCodes({
+    workspaces,
+    globalParticipants: Array.from(participantById.values()),
+    globalPlayers,
+    globalTeams,
+  })
+
   const payload: PersistedWorkspacePayload = {
     _version: CURRENT_STORAGE_VERSION,
-    globalTeams,
-    globalPlayers,
-    globalParticipants: Array.from(participantById.values()),
+    globalTeams: coded.globalTeams,
+    globalPlayers: coded.globalPlayers,
+    globalParticipants: coded.globalParticipants,
     savedTemplates: Array.isArray(raw?.savedTemplates) ? raw.savedTemplates : [],
     auditLog: Array.isArray(raw?.auditLog) ? raw.auditLog : [],
-    workspaces,
+    workspaces: coded.workspaces,
     theme: raw?.theme === 'light' || raw?.theme === 'dark' ? raw.theme : 'dark',
     language:
       raw?.language === 'en' || raw?.language === 'kz' || raw?.language === 'ru'

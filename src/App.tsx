@@ -82,12 +82,16 @@ function App() {
     return () => window.removeEventListener('storage', onStorage)
   }, [initialize])
 
-  // Check if we're in a separate window (normalize trailing slashes and allow /spectator/:tournamentId)
+  // Check if we're in a separate window (public live hall & /s/:code short spectator portal)
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/'
   const isStandingsWindow = normalizedPath === '/standings-window'
   const isRoundWindow = normalizedPath === '/round-window'
   const isInfoWindow = normalizedPath === '/info-window'
-  const isSpectatorWindow = normalizedPath === '/spectator' || normalizedPath.startsWith('/spectator/')
+  const isSpectatorWindow =
+    normalizedPath === '/s' ||
+    normalizedPath.startsWith('/s/') ||
+    normalizedPath === '/spectator' ||
+    normalizedPath.startsWith('/spectator/')
 
   if (!isInitialized) {
     return <LoadingSpinner />

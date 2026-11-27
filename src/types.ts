@@ -250,6 +250,7 @@ export type EligibilityStatus = 'pending' | 'verified' | 'ineligible'
 
 export interface Participant {
   id: string
+  publicCode?: string // Short non-sequential public identifier (e.g., XYZ789)
   fullName: string
   studentId?: string
   university?: string
@@ -289,6 +290,7 @@ export type ParticipantInput = Omit<Participant, 'id' | 'createdAt' | 'updatedAt
 
 export interface Tournament {
   id: string
+  publicCode?: string // Short non-sequential public identifier (e.g., ABC123)
   name: string
   description?: string
   venue: string
@@ -355,6 +357,7 @@ export interface TournamentInput {
 
 export interface Team {
   id: string
+  publicCode?: string
   name: string
   code: string
   rating?: number
@@ -373,6 +376,7 @@ export interface TeamInput {
 
 export interface Player {
   id: string
+  publicCode?: string
   teamId: string
   name: string
   deskNumber: number // 1-indexed board number for team matches

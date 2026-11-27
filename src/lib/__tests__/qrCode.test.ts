@@ -7,19 +7,19 @@ import { PNG } from 'pngjs'
 import {
   buildPublicSpectatorRoster,
   buildSpectatorUrl,
-  decodePortableRosterPayload,
-  encodePortableRosterPayload,
   isLocalhostOrigin,
   parseSpectatorRouteParams,
   resolvePublicSpectatorOrigin,
 } from '../spectatorDisplay'
+import { ensureWorkspacePublicCodes, isValidPublicCode } from '../publicIds'
+import { getPublicTournamentFromDb, sanitizePublicTournamentPayload, savePublicTournamentToDb } from '../../../api/_lib/publicDb'
 import type { Participant, Tournament } from '../../types'
 
 /**
  * Parses `qrcode.react` `<QRCodeSVG>` output XML, builds both raw RGBA pixels AND a valid PNG buffer,
  * and decodes the actual rendered pixels through `jsqr` (real camera QR vision decoder).
  */
-function decodeQrCodeReactSvgViaPngAndJsQr(url: string, size = 256): { decoded: string | null; pngByteLength: number } {
+function decodeQrCodeReactSvgViaPngAndJsQr(url: string, size = 256): { decoded: string | null; pngByteLength: number; moduleCount: number } {
   const markup = renderToStaticMarkup(
     React.createElement(QRCodeSVG, {
       value: url,
@@ -39,7 +39,6 @@ function decodeQrCodeReactSvgViaPngAndJsQr(url: string, size = 256): { decoded: 
   const d = paths[0][1]
 
   const grid: boolean[][] = Array.from({ length: modCount }, () => Array(modCount).fill(false))
-  // Matches `M4 4h7v1H4z` as well as `M34,4 h7v1H34z`
   const rectRegex = /M(\d+)[,\s]+(\d+)[,\s]*h(\d+)v(\d+)/g
   let m: RegExpExecArray | null
   while ((m = rectRegex.exec(d)) !== null) {
@@ -81,50 +80,43 @@ function decodeQrCodeReactSvgViaPngAndJsQr(url: string, size = 256): { decoded: 
   const pngBuf = PNG.sync.write(png)
   const parsedPng = PNG.sync.read(pngBuf)
   const scanned = jsQR(new Uint8ClampedArray(parsedPng.data), parsedPng.width, parsedPng.height)
-  return { decoded: scanned ? scanned.data : null, pngByteLength: pngBuf.length }
+  return { decoded: scanned ? scanned.data : null, pngByteLength: pngBuf.length, moduleCount: modCount }
 }
 
-describe('QR Code Production Scannability (qrcode.react + jsQR Decoder) & Spectator Routing', () => {
-  it('renders qrcode.react SVG cleanly and decodes PNG pixels with jsQR to exact LAN/Public URLs', () => {
-    const lanUrl = buildSpectatorUrl({
-      tournamentId: 't-narxoz-2026',
-      origin: 'http://192.168.123.11:5173',
+describe('QR Code Production Scannability (Short URLs + Public Codes + Shared DB API)', () => {
+  it('encodes ultra-short /s/:code and /s/:code/p/:playerCode URLs (zero hash bloat) and decodes via jsQR', () => {
+    const tUrl = buildSpectatorUrl({
+      tournamentCode: 'K7M9P2',
+      origin: 'https://curius.lol',
     })
-    expect(lanUrl).toBe('http://192.168.123.11:5173/spectator?tournamentId=t-narxoz-2026')
-    expect(isLocalhostOrigin(lanUrl)).toBe(false)
+    expect(tUrl).toBe('https://curius.lol/s/K7M9P2')
+    expect(tUrl).not.toContain('#')
+    expect(isLocalhostOrigin(tUrl)).toBe(false)
 
-    const scan1 = decodeQrCodeReactSvgViaPngAndJsQr(lanUrl)
-    expect(scan1.pngByteLength).toBeGreaterThan(300)
-    expect(scan1.decoded).toBe(lanUrl)
+    const scan1 = decodeQrCodeReactSvgViaPngAndJsQr(tUrl)
+    expect(scan1.decoded).toBe(tUrl)
+    // Short URL yields compact, ultra-clear Version 2-3 QR matrix (<= 37 modules including 8px quiet zone)
+    expect(scan1.moduleCount).toBeLessThanOrEqual(37)
 
-    const playerDirectUrl = buildSpectatorUrl({
-      tournamentId: 't-narxoz-2026',
-      playerId: 'p-42',
-      origin: 'https://chess.narxoz.kz',
+    const pUrl = buildSpectatorUrl({
+      tournamentCode: 'K7M9P2',
+      playerCode: 'X4R8Q3',
+      origin: 'https://curius.lol',
     })
-    const scan2 = decodeQrCodeReactSvgViaPngAndJsQr(playerDirectUrl)
-    expect(scan2.decoded).toBe(playerDirectUrl)
+    expect(pUrl).toBe('https://curius.lol/s/K7M9P2/p/X4R8Q3')
+    const scan2 = decodeQrCodeReactSvgViaPngAndJsQr(pUrl)
+    expect(scan2.decoded).toBe(pUrl)
   })
 
-  it('resolves non-localhost LAN or deployed public origin cleanly and flags localhost safely', () => {
-    expect(isLocalhostOrigin('http://localhost:5173')).toBe(true)
-    expect(isLocalhostOrigin('http://127.0.0.1:4173')).toBe(true)
-    expect(isLocalhostOrigin('http://192.168.123.11:5173')).toBe(false)
-    expect(isLocalhostOrigin('https://curius-chess.vercel.app')).toBe(false)
-
-    const resWithLan = resolvePublicSpectatorOrigin('http://192.168.123.11:5173')
-    expect(resWithLan.isLocalhost).toBe(false)
-    expect(resWithLan.origin).toBe('http://192.168.123.11:5173')
-  })
-
-  it('round-trips compressed portable roster payload without exposing PII and decodes via jsQR in full QR URL', () => {
+  it('assigns unique short publicCodes while strictly preserving existing internal UUIDs & relationships', () => {
     const participants: Participant[] = [
       {
-        id: 'p-1',
+        id: 'uuid-participant-1111',
         fullName: 'Malika Tursyn',
         studentId: 'SID-PRIVATE-999',
         email: 'malika@private.edu',
         phone: '+77001234567',
+        fideId: '991122',
         gender: 'female',
         university: 'Narxoz',
         faculty: 'DMD',
@@ -138,7 +130,7 @@ describe('QR Code Production Scannability (qrcode.react + jsQR Decoder) & Specta
         updatedAt: '2026-04-01T00:00:00Z',
       },
       {
-        id: 'p-2',
+        id: 'uuid-participant-2222',
         fullName: 'Adilet Kenzhebay',
         studentId: 'SID-PRIVATE-888',
         gender: 'male',
@@ -156,8 +148,8 @@ describe('QR Code Production Scannability (qrcode.react + jsQR Decoder) & Specta
     ]
 
     const tournament = {
-      id: 't-qr-1',
-      name: 'Portable Offline QR Cup',
+      id: 'uuid-tournament-aaaa',
+      name: 'Short URL Audit Cup',
       date: '2026-04-12',
       venue: 'Hall B',
       tournamentType: 'individual',
@@ -165,7 +157,7 @@ describe('QR Code Production Scannability (qrcode.react + jsQR Decoder) & Specta
       brandingTemplate: 'narxoz',
       status: 'running',
       desksCount: 1,
-      participantIds: ['p-1', 'p-2'],
+      participantIds: ['uuid-participant-1111', 'uuid-participant-2222'],
       teamIds: [],
       rounds: [
         {
@@ -180,15 +172,15 @@ describe('QR Code Production Scannability (qrcode.react + jsQR Decoder) & Specta
               roundId: 'r-1',
               matchType: 'individual',
               boardNumber: 1,
-              homeTeamId: 'p-1',
-              awayTeamId: 'p-2',
+              homeTeamId: 'uuid-participant-1111',
+              awayTeamId: 'uuid-participant-2222',
               games: [
                 {
                   id: 'g-1',
                   matchId: 'm-1',
                   deskNumber: 1,
-                  whitePlayerId: 'p-1',
-                  blackPlayerId: 'p-2',
+                  whitePlayerId: 'uuid-participant-1111',
+                  blackPlayerId: 'uuid-participant-2222',
                   result: '1-0',
                 },
               ],
@@ -200,53 +192,94 @@ describe('QR Code Production Scannability (qrcode.react + jsQR Decoder) & Specta
       updatedAt: '2026-04-12T00:00:00Z',
     } as unknown as Tournament
 
-    const roster = buildPublicSpectatorRoster(tournament, participants, [], [])
-    expect(JSON.stringify(roster)).not.toContain('SID-PRIVATE')
-    expect(JSON.stringify(roster)).not.toContain('malika@private.edu')
-    expect(JSON.stringify(roster)).not.toContain('+77001234567')
-
-    const token = encodePortableRosterPayload(roster)
-    const portableUrl = buildSpectatorUrl({
-      tournamentId: tournament.id,
-      origin: 'https://curius-app.vercel.app',
-      portableRoster: roster,
-      includePortableFallback: true,
+    const coded = ensureWorkspacePublicCodes({
+      workspaces: [{ tournament, isActive: true }],
+      globalParticipants: participants,
+      globalPlayers: [],
+      globalTeams: [],
     })
 
-    const { decoded: scannedUrl } = decodeQrCodeReactSvgViaPngAndJsQr(portableUrl)
-    expect(scannedUrl).toBe(portableUrl)
+    // Internal UUIDs untouched
+    expect(coded.workspaces[0].tournament.id).toBe('uuid-tournament-aaaa')
+    expect(coded.globalParticipants[0].id).toBe('uuid-participant-1111')
+    expect(coded.workspaces[0].tournament.participantIds).toEqual(['uuid-participant-1111', 'uuid-participant-2222'])
 
-    const parsedUrl = new URL(scannedUrl!)
-    const route = parseSpectatorRouteParams(parsedUrl.pathname, parsedUrl.search, parsedUrl.hash)
-    expect(route.tournamentId).toBe('t-qr-1')
-    expect(route.portableData).toBe(token)
+    const tCode = coded.workspaces[0].tournament.publicCode!
+    const p1Code = coded.globalParticipants[0].publicCode!
+    const p2Code = coded.globalParticipants[1].publicCode!
+    expect(isValidPublicCode(tCode)).toBe(true)
+    expect(isValidPublicCode(p1Code)).toBe(true)
+    expect(p1Code).not.toBe(p2Code)
 
-    const restored = decodePortableRosterPayload(route.portableData!)
-    expect(restored).not.toBeNull()
-    expect(restored!.tournamentName).toBe('Portable Offline QR Cup')
-    expect(restored!.brandingTemplate).toBe('narxoz')
-    expect(restored!.players).toHaveLength(2)
-    expect(restored!.players[0].fullName).toBe('Malika Tursyn')
-    expect(restored!.players[0].points).toBe(1)
-    expect(restored!.players[0].roundsHistory[0].opponentName).toBe('Adilet Kenzhebay')
-    expect(JSON.stringify(restored)).not.toContain('SID-PRIVATE')
+    // Public roster strips BOTH internal UUIDs AND all private student PII
+    const roster = buildPublicSpectatorRoster(coded.workspaces[0].tournament, coded.globalParticipants, [], [])
+    expect(roster.tournamentCode).toBe(tCode)
+    expect(roster.players[0].playerCode).toBe(p1Code)
+    expect(roster.players[0].roundsHistory[0].opponentCode).toBe(p2Code)
+
+    const json = JSON.stringify(roster)
+    expect(json).not.toContain('uuid-tournament-aaaa')
+    expect(json).not.toContain('uuid-participant-1111')
+    expect(json).not.toContain('uuid-participant-2222')
+    expect(json).not.toContain('SID-PRIVATE')
+    expect(json).not.toContain('malika@private.edu')
+    expect(json).not.toContain('+77001234567')
+    expect(json).not.toContain('991122')
   })
 
-  it('parses query params, short params, path params, trailing slashes, and fragment tokens consistently', () => {
-    expect(parseSpectatorRouteParams('/spectator/', '?tournamentId=t1&playerId=p2', '')).toEqual({
-      tournamentId: 't1',
-      playerId: 'p2',
-      portableData: null,
+  it('persists sanitized public statistics into the DB adapter & serves read-only lookups cleanly', async () => {
+    const sample = {
+      tournamentCode: 'TST999',
+      brandingTemplate: 'narxoz',
+      tournamentName: 'DB Persistence Test',
+      venue: 'Main Hall',
+      date: '2026-05-01',
+      status: 'running',
+      isIndividual: true,
+      totalRounds: 7,
+      completedRounds: 1,
+      // Attempt sneaking forbidden keys — sanitizer must strip them cleanly
+      tournamentId: 'internal-secret-uuid',
+      studentId: 'SID-FORBIDDEN',
+      players: [
+        {
+          playerCode: 'PLY888',
+          participantId: 'internal-player-uuid',
+          email: 'secret@hidden.com',
+          fullName: 'Malika Tursyn',
+          points: 1,
+        },
+      ],
+    }
+
+    const sanitized = sanitizePublicTournamentPayload(sample)
+    expect(JSON.stringify(sanitized)).not.toContain('internal-secret-uuid')
+    expect(JSON.stringify(sanitized)).not.toContain('internal-player-uuid')
+    expect(JSON.stringify(sanitized)).not.toContain('SID-FORBIDDEN')
+    expect(JSON.stringify(sanitized)).not.toContain('secret@hidden.com')
+
+    const saved = await savePublicTournamentToDb('TST999', sample)
+    expect(saved.ok).toBe(true)
+
+    const loaded = await getPublicTournamentFromDb('tst999')
+    expect(loaded).not.toBeNull()
+    expect(loaded!.tournament.tournamentCode).toBe('TST999')
+    expect(loaded!.tournament.tournamentName).toBe('DB Persistence Test')
+    expect(JSON.stringify(loaded)).not.toContain('internal-secret-uuid')
+  })
+
+  it('parses /s/:code and /s/:code/p/:playerCode routes cleanly plus resolves public origins', () => {
+    expect(parseSpectatorRouteParams('/s/ABC123')).toEqual({
+      tournamentCode: 'ABC123',
+      playerCode: null,
     })
-    expect(parseSpectatorRouteParams('/spectator', '?t=t9&p=p8', '#d=abc123')).toEqual({
-      tournamentId: 't9',
-      playerId: 'p8',
-      portableData: 'abc123',
+    expect(parseSpectatorRouteParams('/s/abc123/p/xyz789/')).toEqual({
+      tournamentCode: 'ABC123',
+      playerCode: 'XYZ789',
     })
-    expect(parseSpectatorRouteParams('/spectator/t-path/p-path', '', '')).toEqual({
-      tournamentId: 't-path',
-      playerId: 'p-path',
-      portableData: null,
-    })
+
+    const resWithLan = resolvePublicSpectatorOrigin('http://192.168.123.11:5173')
+    expect(resWithLan.isLocalhost).toBe(false)
+    expect(resWithLan.origin).toBe('http://192.168.123.11:5173')
   })
 })

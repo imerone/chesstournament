@@ -2,14 +2,13 @@ import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 import os from 'os'
-import fs from 'fs'
 import type { IncomingMessage, ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
-
-interface CachedSnapshotEntry {
-  updatedAt: string
-  roster: Record<string, unknown>
-}
+import {
+  getDbProviderStatus,
+  getPublicTournamentFromDb,
+  savePublicTournamentToDb,
+} from './api/_lib/publicDb'
 
 function getPreferredLanIps(): string[] {
   const ifaces = os.networkInterfaces()
@@ -26,7 +25,6 @@ function getPreferredLanIps(): string[] {
       if (lowerName.includes('wi-fi') || lowerName.includes('wifi') || lowerName.includes('wlan')) score += 40
       else if (lowerName.includes('ethernet') || lowerName.includes('eth')) score += 30
 
-      // Deprioritize virtual adapters, WSL, Docker, or Windows hotspot gateway (.137.1)
       if (
         lowerName.includes('vethernet') ||
         lowerName.includes('wsl') ||
@@ -49,45 +47,33 @@ function getPreferredLanIps(): string[] {
   return Array.from(new Set(candidates.map((c) => c.ip)))
 }
 
-function stripPiiDeep(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stripPiiDeep)
-  if (value && typeof value === 'object') {
-    const forbidden = new Set(['studentId', 'email', 'phone', 'passwordHash', 'salt', 'resetCode'])
-    const clean: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (forbidden.has(k)) continue
-      clean[k] = stripPiiDeep(v)
-    }
-    return clean
-  }
-  return value
+function sendJson(res: ServerResponse, status: number, data: unknown) {
+  res.statusCode = status
+  res.setHeader('Content-Type', 'application/json')
+  res.setHeader('Cache-Control', 'no-store, max-age=0')
+  res.end(JSON.stringify(data))
 }
 
-function curiusPublicRelayPlugin(): Plugin {
-  const cacheDir = path.resolve(__dirname, '.curius-cache')
-  const cacheFile = path.join(cacheDir, 'public-snapshots.json')
-  const store = new Map<string, CachedSnapshotEntry>()
-
-  try {
-    if (fs.existsSync(cacheFile)) {
-      const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) as Record<string, CachedSnapshotEntry>
-      for (const [id, entry] of Object.entries(parsed)) {
-        if (id && entry?.roster) store.set(id, entry)
+function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length
+      if (size <= 2_000_000) chunks.push(chunk)
+    })
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch (err) {
+        reject(err)
       }
-    }
-  } catch {
-    // Ignore corrupt cache on startup
-  }
+    })
+    req.on('error', reject)
+  })
+}
 
-  const persistStore = () => {
-    try {
-      fs.mkdirSync(cacheDir, { recursive: true })
-      fs.writeFileSync(cacheFile, JSON.stringify(Object.fromEntries(store.entries())), 'utf8')
-    } catch {
-      // Ignore write error in read-only env
-    }
-  }
-
+function curiusPublicApiPlugin(): Plugin {
   const attachRoutes = (
     middlewares: { use: (handler: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => void },
     getHttpServer: () => { address: () => string | AddressInfo | null } | null | undefined,
@@ -95,11 +81,12 @@ function curiusPublicRelayPlugin(): Plugin {
   ) => {
     middlewares.use((req, res, next) => {
       const urlStr = req.url || '/'
-      if (!urlStr.startsWith('/api/public-')) return next()
+      if (!urlStr.startsWith('/api/public')) return next()
 
       const parsedUrl = new URL(urlStr, 'http://localhost')
+      const pathname = parsedUrl.pathname
 
-      if (parsedUrl.pathname === '/api/public-info' && req.method === 'GET') {
+      if (pathname === '/api/public-info' && req.method === 'GET') {
         const srv = getHttpServer()
         const addr = srv?.address()
         const boundObj = addr && typeof addr === 'object' ? addr : null
@@ -109,70 +96,96 @@ function curiusPublicRelayPlugin(): Plugin {
         const lanIps = getPreferredLanIps()
         const lanOrigins = lanIps.map((ip) => `http://${ip}:${port}`)
 
-        res.statusCode = 200
-        res.setHeader('Content-Type', 'application/json')
-        res.setHeader('Cache-Control', 'no-store')
-        res.end(
-          JSON.stringify({
+        return sendJson(res, 200, {
+          ok: true,
+          relay: true,
+          lanAccessible,
+          port,
+          lanOrigins,
+          preferredOrigin: lanOrigins[0] || null,
+        })
+      }
+
+      if (pathname === '/api/public/health' && req.method === 'GET') {
+        return sendJson(res, 200, {
+          ok: true,
+          relay: true,
+          ...getDbProviderStatus(),
+        })
+      }
+
+      if (pathname === '/api/public/sync' && req.method === 'POST') {
+        void (async () => {
+          try {
+            const body = (await readJsonBody(req)) as {
+              tournamentCode?: string
+              tournament?: Record<string, unknown>
+            }
+            const payload = body?.tournament
+            const code = body?.tournamentCode || String(payload?.tournamentCode || '')
+            if (!code || !payload) {
+              return sendJson(res, 400, { ok: false, error: 'Missing tournamentCode or tournament payload' })
+            }
+            const result = await savePublicTournamentToDb(code, payload)
+            if (!result.ok) {
+              return sendJson(res, result.provider === 'none' ? 503 : 400, {
+                ok: false,
+                relay: true,
+                provider: result.provider,
+                error: result.error,
+              })
+            }
+            return sendJson(res, 200, {
+              ok: true,
+              relay: true,
+              tournamentCode: String(payload.tournamentCode || code).toUpperCase(),
+              provider: result.provider,
+              updatedAt: result.updatedAt,
+            })
+          } catch {
+            return sendJson(res, 400, { ok: false, error: 'Invalid JSON payload' })
+          }
+        })()
+        return
+      }
+
+      // Match /api/public/t/:code and /api/public/t/:code/p/:playerCode
+      const playerMatch = pathname.match(/^\/api\/public\/t\/([A-Za-z0-9_-]+)\/p\/([A-Za-z0-9_-]+)\/?$/)
+      if (playerMatch && req.method === 'GET') {
+        void (async () => {
+          const code = decodeURIComponent(playerMatch[1]).toUpperCase()
+          const pCode = decodeURIComponent(playerMatch[2]).toUpperCase()
+          const entry = await getPublicTournamentFromDb(code)
+          if (!entry) return sendJson(res, 404, { ok: false, relay: true, error: 'Tournament not found' })
+          const players = Array.isArray(entry.tournament.players)
+            ? (entry.tournament.players as Array<Record<string, unknown>>)
+            : []
+          const player = players.find((p) => String(p.playerCode || '').toUpperCase() === pCode) || null
+          if (!player) return sendJson(res, 404, { ok: false, relay: true, error: 'Player not found' })
+          return sendJson(res, 200, {
             ok: true,
             relay: true,
-            lanAccessible,
-            port,
-            lanOrigins,
-            preferredOrigin: lanOrigins[0] || null,
+            updatedAt: entry.updatedAt,
+            tournament: entry.tournament,
+            player,
           })
-        )
+        })()
         return
       }
 
-      if (parsedUrl.pathname === '/api/public-snapshot' && req.method === 'GET') {
-        const tid = parsedUrl.searchParams.get('tournamentId') || ''
-        const entry = tid ? store.get(tid) : undefined
-        res.setHeader('Content-Type', 'application/json')
-        res.setHeader('Cache-Control', 'no-store')
-        if (!entry) {
-          res.statusCode = 404
-          res.end(JSON.stringify({ ok: false, relay: true, error: 'Snapshot not found' }))
-          return
-        }
-        res.statusCode = 200
-        res.end(JSON.stringify({ ok: true, relay: true, updatedAt: entry.updatedAt, roster: entry.roster }))
-        return
-      }
-
-      if (parsedUrl.pathname === '/api/public-snapshot' && req.method === 'POST') {
-        const chunks: Buffer[] = []
-        let size = 0
-        req.on('data', (chunk: Buffer) => {
-          size += chunk.length
-          if (size <= 2_000_000) chunks.push(chunk)
-        })
-        req.on('end', () => {
-          try {
-            const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
-              tournamentId?: string
-              roster?: unknown
-            }
-            const tid = typeof body.tournamentId === 'string' ? body.tournamentId.trim() : ''
-            if (!tid || !body.roster || typeof body.roster !== 'object') {
-              res.statusCode = 400
-              res.setHeader('Content-Type', 'application/json')
-              res.end(JSON.stringify({ ok: false, error: 'Missing tournamentId or roster' }))
-              return
-            }
-            const cleanRoster = stripPiiDeep(body.roster) as Record<string, unknown>
-            const updatedAt = new Date().toISOString()
-            store.set(tid, { updatedAt, roster: cleanRoster })
-            persistStore()
-            res.statusCode = 200
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ ok: true, relay: true, updatedAt }))
-          } catch {
-            res.statusCode = 400
-            res.setHeader('Content-Type', 'application/json')
-            res.end(JSON.stringify({ ok: false, error: 'Invalid JSON payload' }))
-          }
-        })
+      const tourMatch = pathname.match(/^\/api\/public\/t\/([A-Za-z0-9_-]+)\/?$/)
+      if (tourMatch && req.method === 'GET') {
+        void (async () => {
+          const code = decodeURIComponent(tourMatch[1]).toUpperCase()
+          const entry = await getPublicTournamentFromDb(code)
+          if (!entry) return sendJson(res, 404, { ok: false, relay: true, error: 'Tournament not found' })
+          return sendJson(res, 200, {
+            ok: true,
+            relay: true,
+            updatedAt: entry.updatedAt,
+            tournament: entry.tournament,
+          })
+        })()
         return
       }
 
@@ -181,7 +194,7 @@ function curiusPublicRelayPlugin(): Plugin {
   }
 
   return {
-    name: 'curius-public-relay',
+    name: 'curius-public-api',
     configureServer(server) {
       attachRoutes(server.middlewares, () => server.httpServer, server.config.server.port || 5173)
     },
@@ -192,7 +205,7 @@ function curiusPublicRelayPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), curiusPublicRelayPlugin()],
+  plugins: [react(), curiusPublicApiPlugin()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),

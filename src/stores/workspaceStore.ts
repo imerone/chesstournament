@@ -48,6 +48,8 @@ import {
   validateWorkspaceImport,
 } from '../lib/migration'
 import { initLanguage, setLanguage as setI18nLanguage, type Language } from '../i18n'
+import { ensureWorkspacePublicCodes } from '../lib/publicIds'
+import { buildPublicSpectatorRoster, publishPublicTournament } from '../lib/spectatorDisplay'
 
 // ============================================================================
 // TYPES & CONSTANTS
@@ -2404,11 +2406,52 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 }))
 
 // ============================================================================
-// PERSISTENCE — localStorage only
+// PERSISTENCE — localStorage + Shared Public Database Sync
 // ============================================================================
+
+let publicSyncTimer: ReturnType<typeof setTimeout> | null = null
+
+function schedulePublicDatabaseSync() {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return
+  if (publicSyncTimer) clearTimeout(publicSyncTimer)
+  publicSyncTimer = setTimeout(() => {
+    const st = useWorkspaceStore.getState()
+    const targets = st.workspaces.filter(
+      (ws) => ws.tournament.id === st.activeWorkspaceId || ws.isActive
+    )
+    for (const ws of targets) {
+      const ids = new Set(ws.tournament.participantIds || [])
+      const tIds = new Set(ws.tournament.teamIds || [])
+      const roster = buildPublicSpectatorRoster(
+        ws.tournament,
+        st.globalParticipants.filter((p) => ids.has(p.id)),
+        st.globalTeams.filter((tm) => tIds.has(tm.id)),
+        st.globalPlayers.filter((pl) => tIds.has(pl.teamId))
+      )
+      void publishPublicTournament(roster)
+    }
+  }, 150)
+}
 
 export function saveState() {
   if (typeof localStorage === 'undefined') return
+  const current = useWorkspaceStore.getState()
+  const coded = ensureWorkspacePublicCodes({
+    workspaces: current.workspaces,
+    globalParticipants: current.globalParticipants,
+    globalPlayers: current.globalPlayers,
+    globalTeams: current.globalTeams,
+  })
+
+  if (coded.changed) {
+    useWorkspaceStore.setState({
+      workspaces: coded.workspaces,
+      globalParticipants: coded.globalParticipants,
+      globalPlayers: coded.globalPlayers,
+      globalTeams: coded.globalTeams,
+    })
+  }
+
   const state = useWorkspaceStore.getState()
   const toSave = {
     _version: CURRENT_STORAGE_VERSION,
@@ -2428,4 +2471,6 @@ export function saveState() {
   } catch (error) {
     console.error('Save error:', error)
   }
+
+  schedulePublicDatabaseSync()
 }

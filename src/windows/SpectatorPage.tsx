@@ -1,53 +1,41 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { QRCodeCanvas, QRCodeSVG } from 'qrcode.react'
-import { Download, Moon, QrCode, RefreshCw, Search, ShieldCheck, Sun, Trophy, User } from 'lucide-react'
+import { AlertTriangle, Download, Moon, QrCode, RefreshCw, Search, ShieldCheck, Sun, Trophy, User } from 'lucide-react'
 import { useWorkspaceStore } from '../stores/workspaceStore'
 import { useTranslation, type Language } from '../i18n'
 import { getBrandingConfig } from '../lib/branding'
-import { resolveLiveTournament } from '../lib/liveDisplay'
 import {
-  buildPublicSpectatorRoster,
+  buildSpectatorRelativePath,
   buildSpectatorUrl,
-  decodePortableRosterPayload,
   fetchPublicRelayInfo,
-  fetchPublicRosterSnapshot,
+  fetchPublicTournamentByCode,
   parseSpectatorRouteParams,
   resolvePublicSpectatorOrigin,
   type PublicSpectatorRosterResult,
 } from '../lib/spectatorDisplay'
 import { serializeSvgElement, triggerFileDownload } from '../components/Common/QrCodeSvg'
 
+/**
+ * Unauthenticated Public Tournament & Player Statistics Page (`/s/:code` and `/s/:code/p/:playerCode`).
+ * Fetches strictly read-only, PII-free data from the shared public database API without relying on
+ * localStorage, sessionStorage, or admin credentials.
+ */
 export default function SpectatorPage() {
   const location = useLocation()
   const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
   const { t, language, setLanguage } = useTranslation()
-  const {
-    workspaces,
-    globalParticipants,
-    globalTeams,
-    globalPlayers,
-    activeWorkspaceId,
-    initialize,
-    theme,
-    toggleTheme,
-  } = useWorkspaceStore((s) => ({
-    workspaces: s.workspaces,
-    globalParticipants: s.globalParticipants,
-    globalTeams: s.globalTeams,
-    globalPlayers: s.globalPlayers,
-    activeWorkspaceId: s.activeWorkspaceId,
-    initialize: s.initialize,
+  const { theme, toggleTheme } = useWorkspaceStore((s) => ({
     theme: s.theme,
     toggleTheme: s.toggleTheme,
   }))
 
   const [query, setQuery] = useState('')
   const [lastUpdated, setLastUpdated] = useState(() => new Date())
-  const [remoteRoster, setRemoteRoster] = useState<PublicSpectatorRosterResult | null>(null)
+  const [roster, setRoster] = useState<PublicSpectatorRosterResult | null>(null)
+  const [isLoading, setIsLoading] = useState(true)
+  const [dbError, setDbError] = useState<string | null>(null)
   const [preferredLanOrigin, setPreferredLanOrigin] = useState<string | null>(null)
-  const [relayAvailable, setRelayAvailable] = useState(false)
   const [showPlayerQr, setShowPlayerQr] = useState(false)
 
   const playerSvgRef = useRef<HTMLDivElement | null>(null)
@@ -58,34 +46,15 @@ export default function SpectatorPage() {
   }, [theme])
 
   const routeIds = useMemo(
-    () => parseSpectatorRouteParams(location.pathname, location.search, location.hash),
-    [location.pathname, location.search, location.hash]
+    () => parseSpectatorRouteParams(location.pathname, location.search),
+    [location.pathname, location.search]
   )
 
-  const portableRoster = useMemo(
-    () => (routeIds.portableData ? decodePortableRosterPayload(routeIds.portableData) : null),
-    [routeIds.portableData]
-  )
-
-  // Local workspace lookup (active when opened on the organizer's own browser/device)
-  const localTournament = useMemo(
-    () => resolveLiveTournament(workspaces, activeWorkspaceId, routeIds.tournamentId),
-    [workspaces, activeWorkspaceId, routeIds.tournamentId]
-  )
-
-  const localRoster = useMemo(() => {
-    if (!localTournament) return null
-    if (routeIds.tournamentId && localTournament.id !== routeIds.tournamentId) return null
-    return buildPublicSpectatorRoster(localTournament, globalParticipants, globalTeams, globalPlayers)
-  }, [localTournament, routeIds.tournamentId, globalParticipants, globalTeams, globalPlayers])
-
-  // Discover LAN IP / relay status for shareable player QR URLs
   useEffect(() => {
     let cancelled = false
     void fetchPublicRelayInfo().then((info) => {
-      if (!cancelled && info) {
-        setRelayAvailable(true)
-        if (info.lanAccessible) setPreferredLanOrigin(info.preferredOrigin)
+      if (!cancelled && info?.lanAccessible) {
+        setPreferredLanOrigin(info.preferredOrigin)
       }
     })
     return () => {
@@ -93,37 +62,42 @@ export default function SpectatorPage() {
     }
   }, [])
 
-  // Auto-sync live updates from local storage AND from LAN/server public snapshot relay
+  // Fetch directly from shared persistent public database API on mount & poll every 5s
   useEffect(() => {
     let cancelled = false
-    const targetTid = routeIds.tournamentId || portableRoster?.tournamentId || ''
+    const code = routeIds.tournamentCode
 
-    const syncAll = async () => {
-      await initialize()
-      if (targetTid) {
-        const snap = await fetchPublicRosterSnapshot(targetTid)
-        if (!cancelled && snap?.roster) {
-          setRemoteRoster(snap.roster)
-        }
+    if (!code) {
+      setRoster(null)
+      setIsLoading(false)
+      setDbError(null)
+      return
+    }
+
+    let firstFetch = true
+    const loadFromDb = async () => {
+      if (firstFetch) setIsLoading(true)
+      const res = await fetchPublicTournamentByCode(code, routeIds.playerCode)
+      if (cancelled) return
+      if (res.found && res.tournament) {
+        setRoster(res.tournament)
+        setDbError(null)
+      } else {
+        if (firstFetch) setRoster(null)
+        setDbError(res.databaseConfigured === false ? 'db_unconfigured' : 'not_found')
       }
-      if (!cancelled) setLastUpdated(new Date())
+      firstFetch = false
+      setIsLoading(false)
+      setLastUpdated(new Date())
     }
 
-    void syncAll()
-    const onStorage = (ev: StorageEvent) => {
-      if (!ev.key || ev.key.includes('curius')) void syncAll()
-    }
-    window.addEventListener('storage', onStorage)
-    const timer = window.setInterval(() => void syncAll(), 5000)
-
+    void loadFromDb()
+    const timer = window.setInterval(() => void loadFromDb(), 5000)
     return () => {
       cancelled = true
-      window.removeEventListener('storage', onStorage)
       window.clearInterval(timer)
     }
-  }, [initialize, routeIds.tournamentId, portableRoster?.tournamentId])
-
-  const roster = localRoster || remoteRoster || portableRoster
+  }, [routeIds.tournamentCode, routeIds.playerCode])
 
   const filteredPlayers = useMemo(() => {
     if (!roster) return []
@@ -134,45 +108,57 @@ export default function SpectatorPage() {
         p.fullName.toLowerCase().includes(q) ||
         p.university.toLowerCase().includes(q) ||
         p.faculty.toLowerCase().includes(q) ||
+        p.playerCode.toLowerCase().includes(q) ||
         (p.teamName && p.teamName.toLowerCase().includes(q))
     )
   }, [roster, query])
 
   const selectedPlayer = useMemo(() => {
     if (!roster || roster.players.length === 0) return null
-    if (routeIds.playerId) {
-      const explicit = roster.players.find((p) => p.participantId === routeIds.playerId)
+    if (routeIds.playerCode) {
+      const target = routeIds.playerCode.toUpperCase()
+      const explicit = roster.players.find((p) => p.playerCode.toUpperCase() === target)
       if (explicit) return explicit
     }
     return filteredPlayers[0] || roster.players[0]
-  }, [roster, filteredPlayers, routeIds.playerId])
+  }, [roster, filteredPlayers, routeIds.playerCode])
 
-  const selectPlayer = (participantId: string) => {
-    const next = new URLSearchParams(searchParams)
-    const tid = routeIds.tournamentId || roster?.tournamentId
-    if (tid) next.set('tournamentId', tid)
-    next.set('playerId', participantId)
-    navigate(
-      {
-        pathname: '/spectator',
-        search: `?${next.toString()}`,
-        hash: location.hash,
-      },
-      { replace: true }
-    )
+  const selectPlayer = (playerCode: string) => {
+    if (!roster) return
+    navigate(buildSpectatorRelativePath(roster.tournamentCode, playerCode), { replace: true })
   }
 
   const playerQrUrl = useMemo(() => {
     if (!roster || !selectedPlayer) return ''
     const { origin } = resolvePublicSpectatorOrigin(preferredLanOrigin)
     return buildSpectatorUrl({
-      tournamentId: roster.tournamentId,
-      playerId: selectedPlayer.participantId,
+      tournamentCode: roster.tournamentCode,
+      playerCode: selectedPlayer.playerCode,
       origin,
-      portableRoster: roster,
-      includePortableFallback: !relayAvailable,
     })
-  }, [roster, selectedPlayer, preferredLanOrigin, relayAvailable])
+  }, [roster, selectedPlayer, preferredLanOrigin])
+
+  if (isLoading && !roster) {
+    return (
+      <div
+        style={{
+          minHeight: '100vh',
+          backgroundColor: 'var(--bg-page)',
+          color: 'var(--text-primary)',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '24px',
+          gap: '12px',
+        }}
+        data-testid="spectator-loading"
+      >
+        <div className="spinner" />
+        <div style={{ fontSize: '14px', color: 'var(--text-secondary)' }}>{t.v3.liveHall.loadingStats}</div>
+      </div>
+    )
+  }
 
   if (!roster) {
     return (
@@ -190,10 +176,14 @@ export default function SpectatorPage() {
         }}
         data-testid="spectator-empty-state"
       >
-        <Trophy size={42} style={{ color: 'var(--text-tertiary)', marginBottom: '12px' }} />
+        {dbError === 'db_unconfigured' ? (
+          <AlertTriangle size={42} style={{ color: 'var(--error)', marginBottom: '12px' }} />
+        ) : (
+          <Trophy size={42} style={{ color: 'var(--text-tertiary)', marginBottom: '12px' }} />
+        )}
         <h1 style={{ fontSize: '20px', fontWeight: 700, margin: 0 }}>{t.v3.spectator.noTournament}</h1>
-        <p style={{ color: 'var(--text-secondary)', marginTop: '8px', maxWidth: '420px', fontSize: '14px' }}>
-          {t.v3.spectator.noTournamentDesc}
+        <p style={{ color: 'var(--text-secondary)', marginTop: '8px', maxWidth: '460px', fontSize: '14px' }}>
+          {dbError === 'db_unconfigured' ? t.v3.liveHall.dbNotConfiguredWarning : t.v3.spectator.noTournamentDesc}
         </p>
       </div>
     )
@@ -209,7 +199,7 @@ export default function SpectatorPage() {
     const xml = serializeSvgElement(svgEl)
     triggerFileDownload(
       new Blob([xml], { type: 'image/svg+xml;charset=utf-8' }),
-      `${selectedPlayer.fullName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'player'}-qr.svg`
+      `${selectedPlayer.playerCode}-qr.svg`
     )
   }
 
@@ -218,10 +208,7 @@ export default function SpectatorPage() {
     if (!canvasEl || !selectedPlayer) return
     try {
       const dataUrl = canvasEl.toDataURL('image/png')
-      triggerFileDownload(
-        dataUrl,
-        `${selectedPlayer.fullName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'player'}-qr.png`
-      )
+      triggerFileDownload(dataUrl, `${selectedPlayer.playerCode}-qr.png`)
     } catch {
       // Ignore synthetic canvas restrictions
     }
@@ -297,7 +284,7 @@ export default function SpectatorPage() {
                     color: 'var(--text-secondary)',
                   }}
                 >
-                  <ShieldCheck size={11} /> {sp.publicReadOnlyBadge}
+                  <ShieldCheck size={11} /> {sp.publicReadOnlyBadge} • #{roster.tournamentCode}
                 </span>
               </div>
               <h1
@@ -415,13 +402,13 @@ export default function SpectatorPage() {
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '440px', overflowY: 'auto' }}>
               {filteredPlayers.map((pl) => {
-                const isSelected = selectedPlayer?.participantId === pl.participantId
+                const isSelected = selectedPlayer?.playerCode === pl.playerCode
                 return (
                   <button
-                    key={pl.participantId}
+                    key={pl.playerCode}
                     type="button"
-                    onClick={() => selectPlayer(pl.participantId)}
-                    data-testid={`spectator-player-btn-${pl.participantId}`}
+                    onClick={() => selectPlayer(pl.playerCode)}
+                    data-testid={`spectator-player-btn-${pl.playerCode}`}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -459,7 +446,7 @@ export default function SpectatorPage() {
                           {pl.fullName}
                         </div>
                         <div style={{ fontSize: '11px', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {[pl.university, pl.faculty, pl.teamName].filter(Boolean).join(' • ') || (pl.rating ? `${pl.rating}` : '—')}
+                          {[pl.university, pl.faculty, pl.teamName].filter(Boolean).join(' • ') || (pl.rating ? `${pl.rating}` : pl.playerCode)}
                         </div>
                       </div>
                     </div>
@@ -484,7 +471,6 @@ export default function SpectatorPage() {
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              {/* Player Banner */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', flexWrap: 'wrap' }}>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -577,7 +563,10 @@ export default function SpectatorPage() {
                     <QRCodeCanvas value={playerQrUrl} size={512} level="M" marginSize={4} fgColor="#0f172a" bgColor="#ffffff" />
                   </div>
                   <div style={{ flex: 1, minWidth: '180px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    <div style={{ fontSize: '11px', wordBreak: 'break-all', fontFamily: 'monospace', color: 'var(--text-secondary)' }}>
+                    <div
+                      data-testid="player-qr-short-url"
+                      style={{ fontSize: '12px', fontWeight: 700, wordBreak: 'break-all', fontFamily: 'monospace', color: 'var(--text-primary)' }}
+                    >
                       {playerQrUrl}
                     </div>
                     <div style={{ display: 'flex', gap: '6px' }}>

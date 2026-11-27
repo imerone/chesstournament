@@ -630,11 +630,13 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     expect(liveOverflow).toBeLessThanOrEqual(4)
     await liveWin.setViewportSize({ width: 1440, height: 900 })
 
-    // Confirm resolved QR URL points to reachable LAN IP (not localhost/127.0.0.1) and uses live relay
-    await expect(liveWin.getByTestId('qr-resolved-url')).not.toContainText(/localhost|127\.0\.0\.1/)
-    await expect(liveWin.getByTestId('live-qr-card')).toContainText(/LAN Live Sync Active/i)
+    // Confirm resolved QR URL points to reachable LAN IP (not localhost/127.0.0.1), uses short /s/CODE format with NO hash bloat
+    await expect(liveWin.getByTestId('qr-resolved-url')).not.toContainText(/localhost|127\.0\.0\.1|#/)
+    await expect(liveWin.getByTestId('live-qr-card')).toContainText(/Cloud DB Synced/i)
     const qrUrlDisplayed = (await liveWin.getByTestId('qr-resolved-url').innerText()).trim()
-    expect(qrUrlDisplayed).toContain(`/spectator?tournamentId=${tId}`)
+    expect(qrUrlDisplayed).toMatch(/\/s\/[A-Z0-9]{6}$/)
+    expect(qrUrlDisplayed).not.toContain(tId)
+    const tCode = qrUrlDisplayed.split('/s/')[1]
 
     // Verify SVG download produces valid SVG XML
     const [svgDl] = await Promise.all([
@@ -663,7 +665,7 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await liveWin.close()
 
     // Simulate a COMPLETELY SEPARATE mobile phone (empty localStorage, zero auth, mobile UA, iPhone size)
-    // opening the EXACT non-localhost LAN URL decoded from the downloaded QR PNG!
+    // opening the EXACT short LAN URL decoded from the downloaded QR PNG!
     const phoneContext = await browser.newContext({
       viewport: { width: 390, height: 844 },
       userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
@@ -679,6 +681,13 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await expect(phonePage.getByTestId('spectator-player-profile')).toBeVisible()
     await expect(phonePage.getByTestId('spectator-history-table')).toBeVisible()
 
+    // Verify public API returns sanitized JSON without internal UUIDs or PII
+    const apiRes = await phoneContext.request.get(`${new URL(decodedQr!.data).origin}/api/public/t/${tCode}`)
+    expect(apiRes.status()).toBe(200)
+    const apiJson = await apiRes.text()
+    expect(apiJson).not.toContain(tId)
+    expect(apiJson).not.toContain('SID-SECRET')
+
     // Verify zero PII in empty-localStorage phone session
     const phoneText = await phonePage.locator('body').innerText()
     expect(phoneText).not.toContain('SID-SECRET')
@@ -689,18 +698,20 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await expect(phonePage.getByTestId('spectator-player-profile')).toBeVisible()
     await expect(phonePage.locator('body')).toContainText('QR & Spectator Swiss Audit')
 
-    // Search player by name, open direct Player QR, and test /spectator/:tournamentId/:playerId route
+    // Search player by name, open direct Player QR (/s/CODE/p/PLAYER_CODE), and test direct route
     await phonePage.getByTestId('spectator-search-input').fill('Malika Tursyn')
     const malikaBtn = phonePage.locator('[data-testid^="spectator-player-btn-"]').first()
     const malikaTestId = await malikaBtn.getAttribute('data-testid')
-    const malikaId = malikaTestId!.replace('spectator-player-btn-', '')
+    const malikaCode = malikaTestId!.replace('spectator-player-btn-', '')
+    expect(malikaCode).toMatch(/^[A-Z0-9]{6}$/)
     await malikaBtn.click()
     await expect(phonePage.getByTestId('spectator-player-profile')).toContainText('Malika Tursyn')
     await phonePage.getByTestId('player-qr-toggle-btn').click()
     await expect(phonePage.getByTestId('player-direct-qr-panel')).toBeVisible()
+    await expect(phonePage.getByTestId('player-qr-short-url')).toContainText(`/s/${tCode}/p/${malikaCode}`)
 
     const lanOrigin = new URL(decodedQr!.data).origin
-    await phonePage.goto(`${lanOrigin}/spectator/${encodeURIComponent(tId)}/${encodeURIComponent(malikaId)}`)
+    await phonePage.goto(`${lanOrigin}/s/${encodeURIComponent(tCode)}/p/${encodeURIComponent(malikaCode)}`)
     await expect(phonePage.getByTestId('spectator-player-profile')).toContainText('Malika Tursyn')
 
     // Language switch & viewport overflow verification on phone & desktop

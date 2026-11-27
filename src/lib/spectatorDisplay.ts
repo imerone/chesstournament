@@ -1,6 +1,6 @@
-import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
 import { resolveBrandingTemplate } from './branding'
 import { calculateIndividualTournamentStandings } from './individualStandings'
+import { deriveDeterministicPublicCode, normalizePublicCode } from './publicIds'
 import type { BrandingTemplate, GameResult, GenderCategory, Participant, Player, Team, Tournament } from '../types'
 
 const PUBLIC_BASE_URL_STORAGE_KEY = 'curius-public-base-url'
@@ -9,7 +9,7 @@ export interface PublicPlayerRoundHistory {
   roundNumber: number
   boardNumber: number
   color: 'W' | 'B' | 'BYE'
-  opponentId: string | null
+  opponentCode: string | null
   opponentName: string
   opponentRating: number | null
   result: GameResult | null
@@ -20,7 +20,7 @@ export interface PublicPlayerRoundHistory {
 }
 
 export interface PublicPlayerProfile {
-  participantId: string
+  playerCode: string
   fullName: string
   gender: GenderCategory
   university: string
@@ -55,7 +55,7 @@ export interface PublicPlayerProfile {
 }
 
 export interface PublicSpectatorRosterResult {
-  tournamentId: string
+  tournamentCode: string
   brandingTemplate: BrandingTemplate
   tournamentName: string
   venue: string
@@ -76,6 +76,13 @@ export interface PublicRelayInfo {
   preferredOrigin: string | null
 }
 
+export interface PublicDbHealthStatus {
+  ok: boolean
+  relay: boolean
+  databaseConfigured: boolean
+  provider: string
+}
+
 function scoreForResult(res: GameResult | null, side: 'W' | 'B', winPts = 1, drawPts = 0.5, byePts = 1): number {
   if (!res) return 0
   if (res === 'BYE') return side === 'W' ? byePts : 0
@@ -86,9 +93,10 @@ function scoreForResult(res: GameResult | null, side: 'W' | 'B', winPts = 1, dra
 }
 
 /**
- * Computes sanitized, PII-free player profiles & round-by-round histories
- * for the unauthenticated public `/spectator` mobile page and QR code lookup.
- * Explicitly omits `studentId`, `email`, `phone`, and credential fields.
+ * Computes sanitized, PII-free, UUID-free public tournament & player statistics.
+ * Uses only separate public identifiers (`tournamentCode`, `playerCode`, `opponentCode`)
+ * and strips internal UUIDs (`id`, `participantId`, `playerId`) as well as private
+ * student information (`studentId`, `email`, `phone`, `fideId`).
  */
 export function buildPublicSpectatorRoster(
   tournament: Tournament,
@@ -101,8 +109,12 @@ export function buildPublicSpectatorRoster(
   const completedRounds = sortedRounds.filter((r) => r.status === 'completed' || r.isLocked).length
   const totalRounds = tournament.swiss?.rounds ?? (sortedRounds.length || 7)
 
+  const tournamentCode =
+    normalizePublicCode(tournament.publicCode) ||
+    deriveDeterministicPublicCode(tournament.id, new Set<string>(), 6)
+
   const baseMeta = {
-    tournamentId: tournament.id,
+    tournamentCode,
     brandingTemplate: resolveBrandingTemplate(tournament),
     tournamentName: tournament.name,
     venue: tournament.venue || '',
@@ -113,9 +125,20 @@ export function buildPublicSpectatorRoster(
     completedRounds,
   }
 
+  const usedEntityCodes = new Set<string>()
+  const codeFor = (entity: { id: string; publicCode?: string }): string => {
+    const existing = normalizePublicCode(entity.publicCode)
+    if (existing) {
+      usedEntityCodes.add(existing)
+      return existing
+    }
+    return deriveDeterministicPublicCode(entity.id, usedEntityCodes, 6)
+  }
+
   if (isIndividual) {
     const pIds = new Set(tournament.participantIds || [])
     const scoped = participants.filter((p) => pIds.has(p.id))
+    const pCodeMap = new Map(scoped.map((p) => [p.id, codeFor(p)]))
     const pMap = new Map(scoped.map((p) => [p.id, p]))
     const standings = calculateIndividualTournamentStandings(tournament, scoped, 'all')
     const stMap = new Map(standings.map((s) => [s.participantId, s]))
@@ -144,6 +167,7 @@ export function buildPublicSpectatorRoster(
             const color: 'W' | 'B' | 'BYE' = isBye ? 'BYE' : isW ? 'W' : 'B'
             const oppId = isBye ? null : isW ? g.blackPlayerId : g.whitePlayerId
             const opp = oppId ? pMap.get(oppId) : undefined
+            const oppCode = oppId ? pCodeMap.get(oppId) || null : null
             const pts = scoreForResult(
               g.result,
               isW ? 'W' : 'B',
@@ -171,7 +195,7 @@ export function buildPublicSpectatorRoster(
               roundNumber: rnd.roundNumber,
               boardNumber: m.boardNumber ?? 1,
               color,
-              opponentId: oppId || null,
+              opponentCode: oppCode,
               opponentName: isBye ? 'BYE' : opp?.fullName || '—',
               opponentRating: opp?.rating ?? null,
               result: g.result,
@@ -191,7 +215,7 @@ export function buildPublicSpectatorRoster(
       const totalPts = st?.points ?? 0
 
       return {
-        participantId: p.id,
+        playerCode: pCodeMap.get(p.id)!,
         fullName: p.fullName,
         gender: p.gender,
         university: p.university || '',
@@ -229,10 +253,11 @@ export function buildPublicSpectatorRoster(
     return { ...baseMeta, players: profiles }
   }
 
-  // Team tournament player public stats (no PII)
+  // Team tournament player public stats (UUID-free & PII-free)
   const teamIds = new Set(tournament.teamIds || [])
   const teamMap = new Map(teams.map((t) => [t.id, t]))
   const scopedPlayers = players.filter((pl) => teamIds.has(pl.teamId))
+  const plCodeMap = new Map(scopedPlayers.map((pl) => [pl.id, codeFor(pl)]))
   const plMap = new Map(players.map((pl) => [pl.id, pl]))
 
   const rawProfiles: PublicPlayerProfile[] = scopedPlayers.map((pl) => {
@@ -263,6 +288,7 @@ export function buildPublicSpectatorRoster(
           const side: 'W' | 'B' = isW ? 'W' : 'B'
           const oppId = isW ? g.blackPlayerId : g.whitePlayerId
           const opp = oppId ? plMap.get(oppId) : undefined
+          const oppCode = oppId ? plCodeMap.get(oppId) || null : null
           const pts = scoreForResult(g.result, side)
           const isOtb = g.result === '1-0' || g.result === '0-1' || g.result === '0.5-0.5'
           const isForfeit = g.result === '1-0F' || g.result === '0-1F' || g.result === '0-0F'
@@ -306,7 +332,7 @@ export function buildPublicSpectatorRoster(
             roundNumber: rnd.roundNumber,
             boardNumber: m.boardNumber ?? 1,
             color: isBye ? 'BYE' : side,
-            opponentId: oppId || null,
+            opponentCode: oppCode,
             opponentName: opp?.name || (isBye ? 'BYE' : '—'),
             opponentRating: opp?.rating ?? null,
             result: g.result,
@@ -320,9 +346,9 @@ export function buildPublicSpectatorRoster(
     }
 
     return {
-      participantId: pl.id,
+      playerCode: plCodeMap.get(pl.id)!,
       fullName: pl.name,
-      gender: 'unspecified',
+      gender: pl.gender || 'unspecified',
       university: '',
       faculty: '',
       academicYear: '',
@@ -365,7 +391,7 @@ export function buildPublicSpectatorRoster(
 }
 
 // ============================================================================
-// URL ORIGIN RESOLUTION, RELAY SYNC & PORTABLE COMPRESSED FALLBACK
+// URL ORIGIN RESOLUTION & SHORT CLEAN ROUTES (/s/:code & /s/:code/p/:playerCode)
 // ============================================================================
 
 export function isLocalhostOrigin(urlOrHost: string): boolean {
@@ -441,332 +467,83 @@ export function resolvePublicSpectatorOrigin(detectedLanOrigin?: string | null):
     return { origin: lan, isLocalhost: false }
   }
 
-  const fallback = browserOrigin || 'https://curius.app'
+  const fallback = browserOrigin || 'https://curius.lol'
   return { origin: fallback, isLocalhost: isLocalhostOrigin(fallback) }
 }
 
-function uint8ToBase64Url(bytes: Uint8Array): string {
-  let binary = ''
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i])
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
-
-function base64UrlToUint8(b64u: string): Uint8Array {
-  const b64 = b64u.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64u.length + 3) % 4)
-  const binary = atob(b64)
-  const out = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i)
-  }
-  return out
-}
-
-const GENDER_TO_CODE: Record<GenderCategory, number> = {
-  male: 0,
-  female: 1,
-  other: 2,
-  unspecified: 3,
-}
-const CODE_TO_GENDER: GenderCategory[] = ['male', 'female', 'other', 'unspecified']
-
-/**
- * Encodes a PII-free compact spectator roster snapshot using DEFLATE + base64url
- * so QR links still render on phones when hosted on pure static CDNs with no relay backend.
- */
-export function encodePortableRosterPayload(roster: PublicSpectatorRosterResult): string {
-  const compact = [
-    1, // schema v1
-    roster.tournamentId,
-    roster.brandingTemplate === 'narxoz' ? 1 : 0,
-    roster.tournamentName,
-    roster.venue,
-    roster.date,
-    roster.status,
-    roster.isIndividual ? 1 : 0,
-    roster.totalRounds,
-    roster.completedRounds,
-    roster.players.map((p) => [
-      p.participantId,
-      p.fullName,
-      GENDER_TO_CODE[p.gender] ?? 3,
-      p.university,
-      p.faculty,
-      p.academicYear,
-      p.rating,
-      p.teamName || '',
-      p.rank,
-      p.rankLabel,
-      p.points,
-      p.played,
-      p.wins,
-      p.draws,
-      p.losses,
-      p.buchholzCut1,
-      p.buchholz,
-      p.whiteGames,
-      p.blackGames,
-      p.whiteScore,
-      p.blackScore,
-      p.roundsHistory.map((h) => [
-        h.roundNumber,
-        h.boardNumber,
-        h.color === 'W' ? 0 : h.color === 'B' ? 1 : 2,
-        h.opponentId || '',
-        h.opponentName,
-        h.opponentRating,
-        h.result,
-        h.pointsEarned,
-      ]),
-    ]),
-  ]
-  const compressed = deflateSync(strToU8(JSON.stringify(compact)), { level: 9 })
-  return uint8ToBase64Url(compressed)
-}
-
-export function decodePortableRosterPayload(token: string): PublicSpectatorRosterResult | null {
-  try {
-    const raw = strFromU8(inflateSync(base64UrlToUint8(token.trim())))
-    const arr = JSON.parse(raw) as unknown[]
-    if (!Array.isArray(arr) || arr[0] !== 1) return null
-
-    const [
-      ,
-      tournamentId,
-      tplCode,
-      tournamentName,
-      venue,
-      date,
-      status,
-      indCode,
-      totalRounds,
-      completedRounds,
-      rawPlayers,
-    ] = arr as [
-      number,
-      string,
-      number,
-      string,
-      string,
-      string,
-      Tournament['status'],
-      number,
-      number,
-      number,
-      unknown[][],
-    ]
-
-    const players: PublicPlayerProfile[] = (rawPlayers || []).map((row) => {
-      const [
-        participantId,
-        fullName,
-        gCode,
-        university,
-        faculty,
-        academicYear,
-        rating,
-        teamName,
-        rank,
-        rankLabel,
-        points,
-        played,
-        wins,
-        draws,
-        losses,
-        buchholzCut1,
-        buchholz,
-        whiteGames,
-        blackGames,
-        whiteScore,
-        blackScore,
-        rawHist,
-      ] = row as [
-        string,
-        string,
-        number,
-        string,
-        string,
-        string,
-        number | null,
-        string,
-        number,
-        string,
-        number,
-        number,
-        number,
-        number,
-        number,
-        number,
-        number,
-        number,
-        number,
-        number,
-        number,
-        unknown[][],
-      ]
-
-      const roundsHistory: PublicPlayerRoundHistory[] = (rawHist || []).map((hr) => {
-        const [rn, bn, cc, oppId, oppName, oppRating, res, pts] = hr as [
-          number,
-          number,
-          number,
-          string,
-          string,
-          number | null,
-          GameResult | null,
-          number,
-        ]
-        const color: 'W' | 'B' | 'BYE' = cc === 0 ? 'W' : cc === 1 ? 'B' : 'BYE'
-        return {
-          roundNumber: rn,
-          boardNumber: bn,
-          color,
-          opponentId: oppId || null,
-          opponentName: oppName,
-          opponentRating: oppRating,
-          result: res,
-          pointsEarned: pts,
-          isBye: color === 'BYE' || res === 'BYE',
-          isForfeit: res === '1-0F' || res === '0-1F' || res === '0-0F',
-          isUnplayed: res === 'UNPLAYED',
-        }
-      })
-
-      const colorSequence: ('W' | 'B' | '-')[] = roundsHistory.map((h) => {
-        const isOtb = h.result === '1-0' || h.result === '0-1' || h.result === '0.5-0.5'
-        return isOtb && (h.color === 'W' || h.color === 'B') ? h.color : '-'
-      })
-
-      return {
-        participantId,
-        fullName,
-        gender: CODE_TO_GENDER[gCode] ?? 'unspecified',
-        university,
-        faculty,
-        academicYear,
-        rating,
-        teamName: teamName || undefined,
-        rank,
-        rankLabel,
-        points,
-        played,
-        overTheBoardPlayed: whiteGames + blackGames,
-        wins,
-        draws,
-        losses,
-        forfeitWins: 0,
-        forfeitLosses: 0,
-        byes: roundsHistory.filter((h) => h.isBye).length,
-        unplayed: roundsHistory.filter((h) => h.isUnplayed).length,
-        buchholzCut1,
-        buchholz,
-        whiteGames,
-        blackGames,
-        whiteScore,
-        blackScore,
-        whiteScorePct: whiteGames > 0 ? Math.round((whiteScore / whiteGames) * 100) : 0,
-        blackScorePct: blackGames > 0 ? Math.round((blackScore / blackGames) * 100) : 0,
-        performancePct: played > 0 ? Math.round((points / played) * 100) : 0,
-        colorSequence,
-        isProvisional: status !== 'completed',
-        roundsHistory,
-      }
-    })
-
-    return {
-      tournamentId,
-      brandingTemplate: tplCode === 1 ? 'narxoz' : 'curius',
-      tournamentName,
-      venue,
-      date,
-      status,
-      isIndividual: indCode === 1,
-      totalRounds,
-      completedRounds,
-      players,
-    }
-  } catch {
-    return null
-  }
-}
-
 export interface BuildSpectatorUrlOptions {
-  tournamentId: string
-  playerId?: string | null
+  tournamentCode: string
+  playerCode?: string | null
   origin?: string
-  portableRoster?: PublicSpectatorRosterResult | null
-  includePortableFallback?: boolean
 }
 
 /**
- * Builds the unauthenticated mobile-friendly `/spectator` URL for QR linking.
- * Supports passing either an explicit options object or `(tournamentId, origin)`.
+ * Builds crisp short public URLs WITHOUT hash data bloat:
+ * - https://curius.lol/s/ABC123
+ * - https://curius.lol/s/ABC123/p/XYZ789
  */
+export function buildSpectatorRelativePath(tournamentCode: string, playerCode?: string | null): string {
+  const tCode = normalizePublicCode(tournamentCode) || encodeURIComponent(tournamentCode)
+  const pCode = playerCode ? normalizePublicCode(playerCode) || encodeURIComponent(playerCode) : ''
+  return pCode ? `/s/${tCode}/p/${pCode}` : `/s/${tCode}`
+}
+
 export function buildSpectatorUrl(
-  tournamentIdOrOpts: string | BuildSpectatorUrlOptions,
+  tournamentCodeOrOpts: string | BuildSpectatorUrlOptions,
   originArg?: string
 ): string {
   const opts: BuildSpectatorUrlOptions =
-    typeof tournamentIdOrOpts === 'string'
-      ? { tournamentId: tournamentIdOrOpts, origin: originArg }
-      : tournamentIdOrOpts
+    typeof tournamentCodeOrOpts === 'string'
+      ? { tournamentCode: tournamentCodeOrOpts, origin: originArg }
+      : tournamentCodeOrOpts
 
   const base =
     (opts.origin && normalizeBaseOrigin(opts.origin)) || resolvePublicSpectatorOrigin().origin
-  const params = new URLSearchParams()
-  params.set('tournamentId', opts.tournamentId)
-  if (opts.playerId) params.set('playerId', opts.playerId)
-
-  let url = `${base.replace(/\/$/, '')}/spectator?${params.toString()}`
-  if (opts.includePortableFallback && opts.portableRoster) {
-    try {
-      const encoded = encodePortableRosterPayload(opts.portableRoster)
-      // Keep QR URL reliably within mobile camera Level M comfortable density (< 1800 chars)
-      if (encoded.length + url.length + 3 <= 1800) {
-        url += `#d=${encoded}`
-      }
-    } catch {
-      // Omit portable payload on unexpected compression failure
-    }
-  }
-  return url
-}
-
-export function buildSpectatorRelativePath(tournamentId: string, playerId?: string | null): string {
-  const params = new URLSearchParams()
-  params.set('tournamentId', tournamentId)
-  if (playerId) params.set('playerId', playerId)
-  return `/spectator?${params.toString()}`
+  return `${base.replace(/\/$/, '')}${buildSpectatorRelativePath(opts.tournamentCode, opts.playerCode)}`
 }
 
 export function parseSpectatorRouteParams(
   pathname: string,
-  search: string,
-  hash = ''
-): { tournamentId: string | null; playerId: string | null; portableData: string | null } {
+  search = ''
+): { tournamentCode: string | null; playerCode: string | null } {
   const sp = new URLSearchParams(search)
-  const cleanSegments = pathname
+  const segs = pathname
     .replace(/^\/+/, '')
     .replace(/\/+$/, '')
     .split('/')
     .filter(Boolean)
 
-  // Support /spectator/:tournamentId/:playerId as well as ?tournamentId=...&playerId=...
-  const pathTournamentId = cleanSegments[0] === 'spectator' && cleanSegments[1] ? decodeURIComponent(cleanSegments[1]) : null
-  const pathPlayerId = cleanSegments[0] === 'spectator' && cleanSegments[2] ? decodeURIComponent(cleanSegments[2]) : null
-
-  const tournamentId = sp.get('tournamentId') || sp.get('t') || pathTournamentId
-  const playerId = sp.get('playerId') || sp.get('p') || pathPlayerId
-
-  let portableData = sp.get('d')
-  if (!portableData && hash) {
-    const hashParams = new URLSearchParams(hash.replace(/^#/, ''))
-    portableData = hashParams.get('d')
+  // Primary clean short URLs: /s/:tournamentCode and /s/:tournamentCode/p/:playerCode
+  if (segs[0] === 's' && segs[1]) {
+    const tournamentCode = normalizePublicCode(decodeURIComponent(segs[1])) || decodeURIComponent(segs[1])
+    let playerCode: string | null = null
+    if (segs[2] === 'p' && segs[3]) {
+      playerCode = normalizePublicCode(decodeURIComponent(segs[3])) || decodeURIComponent(segs[3])
+    } else if (segs[2] && segs[2] !== 'p') {
+      playerCode = normalizePublicCode(decodeURIComponent(segs[2])) || decodeURIComponent(segs[2])
+    }
+    return { tournamentCode, playerCode }
   }
 
-  return { tournamentId, playerId, portableData }
+  // Legacy /spectator/:code/:playerCode compatibility
+  if (segs[0] === 'spectator') {
+    const pathT = segs[1] ? decodeURIComponent(segs[1]) : null
+    const pathP = segs[2] === 'p' && segs[3] ? decodeURIComponent(segs[3]) : segs[2] ? decodeURIComponent(segs[2]) : null
+    return {
+      tournamentCode: sp.get('c') || sp.get('tournamentCode') || sp.get('tournamentId') || sp.get('t') || pathT,
+      playerCode: sp.get('p') || sp.get('playerCode') || sp.get('playerId') || pathP,
+    }
+  }
+
+  return {
+    tournamentCode: sp.get('c') || sp.get('tournamentCode') || sp.get('t') || null,
+    playerCode: sp.get('p') || sp.get('playerCode') || null,
+  }
 }
+
+// ============================================================================
+// PUBLIC DATABASE API CLIENT (/api/public/health, /sync, /t/:code)
+// ============================================================================
 
 export async function fetchPublicRelayInfo(): Promise<PublicRelayInfo | null> {
   if (typeof fetch === 'undefined') return null
@@ -781,40 +558,104 @@ export async function fetchPublicRelayInfo(): Promise<PublicRelayInfo | null> {
   }
 }
 
-export async function publishPublicRosterSnapshot(
-  tournamentId: string,
-  roster: PublicSpectatorRosterResult
-): Promise<boolean> {
-  if (typeof fetch === 'undefined' || !tournamentId) return false
+export async function fetchPublicDbHealth(): Promise<PublicDbHealthStatus | null> {
+  if (typeof fetch === 'undefined') return null
   try {
-    const res = await fetch('/api/public-snapshot', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tournamentId, roster }),
-    })
+    const res = await fetch('/api/public/health', { cache: 'no-store' })
     const ct = res.headers.get('content-type') || ''
-    if (!res.ok || !ct.includes('application/json')) return false
-    const data = (await res.json()) as { ok?: boolean; relay?: boolean }
-    return Boolean(data?.ok && data?.relay)
+    if (!res.ok || !ct.includes('application/json')) return null
+    return (await res.json()) as PublicDbHealthStatus
   } catch {
-    return false
+    return null
   }
 }
 
-export async function fetchPublicRosterSnapshot(
-  tournamentId: string
-): Promise<{ updatedAt: string; roster: PublicSpectatorRosterResult } | null> {
-  if (typeof fetch === 'undefined' || !tournamentId) return null
+export async function publishPublicTournament(
+  roster: PublicSpectatorRosterResult
+): Promise<{ ok: boolean; provider?: string; updatedAt?: string; error?: string }> {
+  if (typeof fetch === 'undefined' || !roster?.tournamentCode) {
+    return { ok: false, error: 'Unavailable' }
+  }
   try {
-    const res = await fetch(`/api/public-snapshot?tournamentId=${encodeURIComponent(tournamentId)}`, {
-      cache: 'no-store',
+    const res = await fetch('/api/public/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tournamentCode: roster.tournamentCode,
+        tournament: roster,
+      }),
     })
     const ct = res.headers.get('content-type') || ''
-    if (!res.ok || !ct.includes('application/json')) return null
-    const data = (await res.json()) as { ok?: boolean; relay?: boolean; updatedAt?: string; roster?: PublicSpectatorRosterResult }
-    if (!data?.ok || !data?.relay || !data?.roster) return null
-    return { updatedAt: data.updatedAt || '', roster: data.roster }
-  } catch {
-    return null
+    if (!ct.includes('application/json')) {
+      return { ok: false, error: `HTTP ${res.status}` }
+    }
+    const data = (await res.json()) as {
+      ok?: boolean
+      provider?: string
+      updatedAt?: string
+      error?: string
+    }
+    if (!res.ok || !data?.ok) {
+      return { ok: false, provider: data?.provider, error: data?.error || `HTTP ${res.status}` }
+    }
+    return { ok: true, provider: data.provider, updatedAt: data.updatedAt }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error' }
+  }
+}
+
+export async function fetchPublicTournamentByCode(
+  tournamentCode: string,
+  playerCode?: string | null
+): Promise<{
+  ok: boolean
+  found: boolean
+  databaseConfigured: boolean
+  updatedAt?: string
+  tournament?: PublicSpectatorRosterResult
+  error?: string
+}> {
+  if (typeof fetch === 'undefined' || !tournamentCode) {
+    return { ok: false, found: false, databaseConfigured: false, error: 'Missing code' }
+  }
+  try {
+    const normCode = normalizePublicCode(tournamentCode) || tournamentCode.trim().toUpperCase()
+    const normPlayer = playerCode ? normalizePublicCode(playerCode) || playerCode.trim().toUpperCase() : ''
+    const url = normPlayer
+      ? `/api/public/t/${encodeURIComponent(normCode)}/p/${encodeURIComponent(normPlayer)}`
+      : `/api/public/t/${encodeURIComponent(normCode)}`
+
+    const res = await fetch(url, { cache: 'no-store' })
+    const ct = res.headers.get('content-type') || ''
+    if (!ct.includes('application/json')) {
+      return { ok: false, found: false, databaseConfigured: false, error: `Unexpected HTTP ${res.status}` }
+    }
+    const data = (await res.json()) as {
+      ok?: boolean
+      databaseConfigured?: boolean
+      updatedAt?: string
+      tournament?: PublicSpectatorRosterResult
+      error?: string
+    }
+    if (res.status === 503) {
+      return { ok: false, found: false, databaseConfigured: false, error: data?.error || 'DB unconfigured' }
+    }
+    if (res.status === 404 || !data?.ok || !data?.tournament) {
+      return { ok: false, found: false, databaseConfigured: true, error: data?.error || 'Tournament not found' }
+    }
+    return {
+      ok: true,
+      found: true,
+      databaseConfigured: true,
+      updatedAt: data.updatedAt,
+      tournament: data.tournament,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      found: false,
+      databaseConfigured: true,
+      error: err instanceof Error ? err.message : 'Network error',
+    }
   }
 }
