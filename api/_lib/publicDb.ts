@@ -1,3 +1,4 @@
+import dns from 'node:dns/promises'
 import fs from 'node:fs'
 import path from 'node:path'
 import { neon } from '@neondatabase/serverless'
@@ -47,14 +48,147 @@ function getRedisEnv(): { url: string; token: string } | null {
   return null
 }
 
+function stripWrappingQuotes(val: string): string {
+  return val.trim().replace(/^['"]+|['"]+$/g, '').trim()
+}
+
 function getSupabaseEnv(): { url: string; key: string } | null {
-  const url = (process.env.SUPABASE_URL || '')
-    .trim()
+  const url = stripWrappingQuotes(process.env.SUPABASE_URL || '')
     .replace(/\/rest\/v1\/?$/i, '')
     .replace(/\/+$/, '')
-  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+  const key = stripWrappingQuotes(process.env.SUPABASE_SERVICE_ROLE_KEY || '')
   if (url && key) return { url, key }
   return null
+}
+
+function classifySupabaseHost(hostname: string): string {
+  const h = hostname.toLowerCase()
+  if (h === 'localhost' || h === '127.0.0.1' || h === '0.0.0.0' || h === '::1') return 'localhost'
+  if (h === 'supabase.com' || h.endsWith('.supabase.com')) return 'supabase.com'
+  if (h.startsWith('db.') && h.endsWith('.supabase.co')) return 'db.<ref>.supabase.co'
+  if (h.endsWith('.supabase.co')) return '<ref>.supabase.co'
+  return 'custom-host'
+}
+
+interface SupabaseUrlCheckResult {
+  ok: boolean
+  parsed?: URL
+  scheme?: string
+  hostShape: string
+  error?: string
+}
+
+function validateSupabaseApiUrl(urlStr: string): SupabaseUrlCheckResult {
+  let parsed: URL
+  try {
+    parsed = new URL(urlStr)
+  } catch {
+    return {
+      ok: false,
+      hostShape: 'invalid-url',
+      error: 'Invalid SUPABASE_URL format. Expected https://<project-ref>.supabase.co from Supabase Settings → API.',
+    }
+  }
+
+  const scheme = parsed.protocol.replace(/:$/, '').toLowerCase()
+  const hostShape = classifySupabaseHost(parsed.hostname || '')
+
+  if (scheme === 'postgres' || scheme === 'postgresql') {
+    return {
+      ok: false,
+      scheme,
+      hostShape,
+      error:
+        'SUPABASE_URL uses a PostgreSQL connection string instead of https://. Set SUPABASE_URL to https://<project-ref>.supabase.co (Project Settings → API).',
+    }
+  }
+
+  if (scheme !== 'https' && scheme !== 'http') {
+    return {
+      ok: false,
+      scheme,
+      hostShape,
+      error: `Invalid SUPABASE_URL protocol "${scheme}". Expected https://<project-ref>.supabase.co.`,
+    }
+  }
+
+  if (hostShape === 'db.<ref>.supabase.co') {
+    return {
+      ok: false,
+      scheme,
+      hostShape,
+      error:
+        'SUPABASE_URL points to the direct Postgres host (db.*.supabase.co) instead of the HTTPS API URL (https://<project-ref>.supabase.co).',
+    }
+  }
+
+  if (hostShape === 'supabase.com') {
+    return {
+      ok: false,
+      scheme,
+      hostShape,
+      error:
+        'SUPABASE_URL points to the Supabase web dashboard (supabase.com) instead of your Project API URL (https://<project-ref>.supabase.co).',
+    }
+  }
+
+  if (process.env.VERCEL && hostShape === 'localhost') {
+    return {
+      ok: false,
+      scheme,
+      hostShape,
+      error: 'SUPABASE_URL points to localhost, which is unreachable from Vercel serverless functions.',
+    }
+  }
+
+  return { ok: true, parsed, hostShape }
+}
+
+/**
+ * Unwraps Node/Undici Error + recursive `.cause` / `AggregateError.errors` chains
+ * so transport failures report underlying DNS/TLS/socket codes instead of opaque "fetch failed".
+ */
+function extractNetworkErrorDetails(
+  err: unknown,
+  fallback: string,
+  secrets: string[] = []
+): { code?: string; causeText?: string; formatted: string } {
+  const topMsg = err instanceof Error && err.message ? err.message : fallback
+  const codes: string[] = []
+  const messages: string[] = []
+
+  const visit = (node: unknown, depth: number) => {
+    if (!node || depth > 4 || typeof node !== 'object') return
+    const rec = node as { code?: unknown; errno?: unknown; syscall?: unknown; message?: unknown; cause?: unknown; errors?: unknown[] }
+    if (typeof rec.code === 'string' && rec.code && !codes.includes(rec.code)) {
+      codes.push(rec.code)
+    }
+    if (typeof rec.message === 'string' && rec.message && rec.message !== topMsg && !messages.includes(rec.message)) {
+      messages.push(rec.message)
+    }
+    if (Array.isArray(rec.errors) && rec.errors.length > 0) {
+      visit(rec.errors[0], depth + 1)
+    }
+    if (rec.cause) {
+      visit(rec.cause, depth + 1)
+    }
+  }
+
+  visit(err, 0)
+
+  const codeStr = codes.join('/')
+  const deepestMsg = messages[messages.length - 1]
+  const rawParts = [topMsg, codeStr ? `[${codeStr}]` : '', deepestMsg ? `(${deepestMsg})` : ''].filter(Boolean)
+
+  return {
+    code: codes[0],
+    causeText: deepestMsg ? redactSecretText(deepestMsg, secrets) : undefined,
+    formatted: redactSecretText(rawParts.join(' '), secrets),
+  }
+}
+
+function formatNetworkError(err: unknown, fallback: string, secrets: string[] = []): string {
+  return extractNetworkErrorDetails(err, fallback, secrets).formatted
 }
 
 function isJwtToken(key: string): boolean {
@@ -109,7 +243,8 @@ function redactSecretText(raw: string, secrets: string[] = []): string {
     .replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9._-]*/g, '[redacted-jwt]')
     .replace(/sb_(?:secret|publishable)_[A-Za-z0-9._-]+/gi, '[redacted-sb-key]')
     .replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, '[redacted-dsn]')
-    .replace(/https?:\/\/[a-z0-9-]+\.supabase\.co\b/gi, '[supabase-host]')
+    .replace(/https?:\/\/(?:[a-z0-9-]+\.)+supabase\.co\b/gi, '[supabase-host]')
+    .replace(/\b(?:[a-z0-9-]+\.)+supabase\.co\b/gi, '[supabase-host]')
     .trim()
   return out.length > 240 ? `${out.slice(0, 237)}...` : out
 }
@@ -301,6 +436,10 @@ export async function savePublicTournamentToDb(
 
   if (status.provider === 'supabase') {
     const { url, key } = getSupabaseEnv()!
+    const urlCheck = validateSupabaseApiUrl(url)
+    if (!urlCheck.ok) {
+      return { ok: false, provider: status.provider, upstreamError: true, error: urlCheck.error }
+    }
     try {
       const res = await fetch(`${url}/rest/v1/curius_public_tournaments?on_conflict=public_code`, {
         method: 'POST',
@@ -328,7 +467,7 @@ export async function savePublicTournamentToDb(
         ok: false,
         provider: status.provider,
         upstreamError: true,
-        error: redactSecretText(err instanceof Error ? err.message : 'Supabase request failed', [url, key]),
+        error: formatNetworkError(err, 'Supabase request failed', [url, key]),
       }
     }
   }
@@ -418,6 +557,16 @@ export async function readPublicTournamentFromDb(codeRaw: string): Promise<Publi
 
   if (status.provider === 'supabase') {
     const { url, key } = getSupabaseEnv()!
+    const urlCheck = validateSupabaseApiUrl(url)
+    if (!urlCheck.ok) {
+      return {
+        ok: false,
+        entry: null,
+        provider: status.provider,
+        upstreamError: true,
+        error: urlCheck.error,
+      }
+    }
     try {
       const res = await fetch(
         `${url}/rest/v1/curius_public_tournaments?public_code=eq.${encodeURIComponent(code)}&select=payload,updated_at&limit=1`,
@@ -449,7 +598,7 @@ export async function readPublicTournamentFromDb(codeRaw: string): Promise<Publi
         entry: null,
         provider: status.provider,
         upstreamError: true,
-        error: redactSecretText(err instanceof Error ? err.message : 'Supabase request failed', [url, key]),
+        error: formatNetworkError(err, 'Supabase request failed', [url, key]),
       }
     }
   }
@@ -506,13 +655,25 @@ export async function getPublicTournamentFromDb(codeRaw: string): Promise<Public
 
 /**
  * Performs a non-destructive read check against the configured database/table
- * so `/api/public/health?probe=1` can detect auth, RLS, or missing-table errors.
+ * so `/api/public/health?probe=1` can detect URL, DNS, TLS, network, auth, or schema errors
+ * while returning safe redacted diagnostics (never exposing API keys, DSNs, or full secrets).
  */
 export async function probePublicDbConnection(): Promise<{
   provider: DbProviderKind
   databaseConfigured: boolean
   reachable: boolean
   error?: string
+  diagnostics?: {
+    urlValid: boolean
+    scheme?: string
+    hostShape?: string
+    dnsResolved?: boolean
+    dnsAddressCount?: number
+    dnsErrorCode?: string
+    httpStatus?: number
+    fetchErrorCode?: string
+    fetchCause?: string
+  }
 }> {
   const status = getDbProviderStatus()
   if (!status.databaseConfigured) {
@@ -521,24 +682,87 @@ export async function probePublicDbConnection(): Promise<{
 
   if (status.provider === 'supabase') {
     const { url, key } = getSupabaseEnv()!
+    const urlCheck = validateSupabaseApiUrl(url)
+    if (!urlCheck.ok || !urlCheck.parsed) {
+      return {
+        ...status,
+        reachable: false,
+        error: urlCheck.error,
+        diagnostics: {
+          urlValid: false,
+          scheme: urlCheck.scheme,
+          hostShape: urlCheck.hostShape,
+        },
+      }
+    }
+    const parsedUrl = urlCheck.parsed
+
+    let dnsResolved = false
+    let dnsAddressCount = 0
+    let dnsErrorCode: string | undefined
+    try {
+      const addrs = await dns.lookup(parsedUrl.hostname, { all: true })
+      dnsResolved = Array.isArray(addrs) && addrs.length > 0
+      dnsAddressCount = Array.isArray(addrs) ? addrs.length : 0
+    } catch (dnsErr) {
+      dnsResolved = false
+      dnsErrorCode =
+        dnsErr && typeof dnsErr === 'object' && 'code' in dnsErr && typeof (dnsErr as { code?: unknown }).code === 'string'
+          ? (dnsErr as { code: string }).code
+          : 'DNS_LOOKUP_FAILED'
+    }
+
     try {
       const res = await fetch(`${url}/rest/v1/curius_public_tournaments?select=public_code&limit=1`, {
         headers: buildSupabaseHeaders(key, { Accept: 'application/json' }),
         cache: 'no-store',
+        signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(8000) : undefined,
       })
       if (!res.ok) {
         return {
           ...status,
           reachable: false,
           error: await formatSupabaseHttpError(res, [url, key]),
+          diagnostics: {
+            urlValid: true,
+            scheme: parsedUrl.protocol.replace(/:$/, ''),
+            hostShape: urlCheck.hostShape,
+            dnsResolved,
+            dnsAddressCount,
+            dnsErrorCode,
+            httpStatus: res.status,
+          },
         }
       }
-      return { ...status, reachable: true }
+      return {
+        ...status,
+        reachable: true,
+        diagnostics: {
+          urlValid: true,
+          scheme: parsedUrl.protocol.replace(/:$/, ''),
+          hostShape: urlCheck.hostShape,
+          dnsResolved,
+          dnsAddressCount,
+          dnsErrorCode,
+          httpStatus: res.status,
+        },
+      }
     } catch (err) {
+      const net = extractNetworkErrorDetails(err, 'Supabase probe failed', [url, key])
       return {
         ...status,
         reachable: false,
-        error: redactSecretText(err instanceof Error ? err.message : 'Supabase probe failed', [url, key]),
+        error: net.formatted,
+        diagnostics: {
+          urlValid: true,
+          scheme: parsedUrl.protocol.replace(/:$/, ''),
+          hostShape: urlCheck.hostShape,
+          dnsResolved,
+          dnsAddressCount,
+          dnsErrorCode,
+          fetchErrorCode: net.code,
+          fetchCause: net.causeText,
+        },
       }
     }
   }

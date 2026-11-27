@@ -559,5 +559,69 @@ describe('QR Code Production Scannability (Short URLs + Public Codes + Shared DB
       expect(useWorkspaceStore.getState().workspaces[0].tournament.id).toBe('existing-uuid-preserve')
       useWorkspaceStore.setState({ workspaces: prevWorkspaces })
     })
+
+    it('unwraps Node fetch error.cause and diagnoses misconfigured SUPABASE_URL formats safely', async () => {
+      clearDbEnv()
+      process.env.VERCEL = '1'
+      process.env.SUPABASE_SERVICE_ROLE_KEY = '"sb_secret_QuotedTestKey999"'
+
+      // 1) Quoted valid URL strips quotes cleanly and reaches fetch
+      process.env.SUPABASE_URL = ' "https://quotedproj.supabase.co" '
+      const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }))
+      vi.stubGlobal('fetch', fetchMock)
+      const quotedOk = await probePublicDbConnection()
+      expect(quotedOk.reachable).toBe(true)
+      expect(quotedOk.diagnostics?.urlValid).toBe(true)
+      expect(quotedOk.diagnostics?.hostShape).toBe('<ref>.supabase.co')
+      expect(fetchMock.mock.calls[0][0]).toBe('https://quotedproj.supabase.co/rest/v1/curius_public_tournaments?select=public_code&limit=1')
+
+      // 2) Direct DB host (db.*.supabase.co) fails fast with clear actionable guidance
+      process.env.SUPABASE_URL = 'https://db.myproj.supabase.co'
+      const dbHostProbe = await probePublicDbConnection()
+      expect(dbHostProbe.reachable).toBe(false)
+      expect(dbHostProbe.error).toContain('db.*.supabase.co')
+      expect(dbHostProbe.diagnostics?.urlValid).toBe(false)
+      expect(dbHostProbe.diagnostics?.hostShape).toBe('db.<ref>.supabase.co')
+
+      // 3) PostgreSQL DSN pasted into SUPABASE_URL fails safely without exposing password
+      process.env.SUPABASE_URL = 'postgresql://postgres:TopSecretPw123@db.myproj.supabase.co:5432/postgres'
+      const dsnProbe = await probePublicDbConnection()
+      expect(dsnProbe.reachable).toBe(false)
+      expect(dsnProbe.error).toContain('PostgreSQL connection string')
+      expect(dsnProbe.error).not.toContain('TopSecretPw123')
+
+      // 4) Dashboard URL pasted into SUPABASE_URL fails cleanly
+      process.env.SUPABASE_URL = 'https://supabase.com/dashboard/project/myproj'
+      const dashProbe = await probePublicDbConnection()
+      expect(dashProbe.reachable).toBe(false)
+      expect(dashProbe.error).toContain('supabase.com')
+      expect(dashProbe.diagnostics?.hostShape).toBe('supabase.com')
+
+      // 5) Undici TypeError("fetch failed", { cause }) unwraps ENOTFOUND / TLS code & redacts host/key
+      process.env.SUPABASE_URL = 'https://myproj.supabase.co'
+      const dnsCause = Object.assign(new Error('getaddrinfo ENOTFOUND myproj.supabase.co'), {
+        code: 'ENOTFOUND',
+        syscall: 'getaddrinfo',
+      })
+      const undiciErr = Object.assign(new TypeError('fetch failed'), { cause: dnsCause })
+      fetchMock.mockRejectedValueOnce(undiciErr)
+      const probeFail = await probePublicDbConnection()
+      expect(probeFail.reachable).toBe(false)
+      expect(probeFail.error).toContain('ENOTFOUND')
+      expect(probeFail.error).not.toContain('myproj.supabase.co')
+      expect(probeFail.diagnostics?.fetchErrorCode).toBe('ENOTFOUND')
+      expect(probeFail.diagnostics?.fetchCause).toContain('ENOTFOUND')
+      expect(probeFail.diagnostics?.fetchCause).not.toContain('myproj.supabase.co')
+
+      fetchMock.mockRejectedValueOnce(undiciErr)
+      const saveFail = await savePublicTournamentToDb('NET123', {
+        tournamentCode: 'NET123',
+        tournamentName: 'Cause Test',
+        players: [],
+      })
+      expect(saveFail.ok).toBe(false)
+      expect(saveFail.error).toContain('ENOTFOUND')
+      expect(saveFail.error).not.toContain('sb_secret_QuotedTestKey999')
+    })
   })
 })
