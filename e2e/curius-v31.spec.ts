@@ -677,6 +677,9 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await expect(liveWin.getByTestId('live-qr-card')).toBeVisible()
     await expect(liveWin.getByTestId('live-qr-section-title')).toBeVisible()
     await expect(liveWin.locator('[data-testid="qr-code-svg"] path').nth(1)).toHaveAttribute('d', /M\d+/)
+    // Recent Results section intentionally removed from Live Window, while round progress shows cleanly
+    await expect(liveWin.getByTestId('live-tournament-insights')).not.toContainText(/Recent Results/i)
+    await expect(liveWin.getByTestId('live-insights-progress')).toContainText('%')
     // Live Tournament Window shows ONLY minimal title + QR code (no URL, sync, export, copy, player-search, or address controls)
     await expect(liveWin.getByTestId('qr-resolved-url')).toHaveCount(0)
     await expect(liveWin.getByTestId('qr-retry-sync-btn')).toHaveCount(0)
@@ -919,7 +922,9 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await page.getByTestId('board-1-res-1-0').click()
     await expect(liveWindowPage.getByTestId('live-round-table')).toContainText('1-0')
     await expect(liveWindowPage.getByTestId('live-tournament-insights')).toContainText('Broadcast Alpha')
-    await expect(liveWindowPage.getByTestId('live-tournament-insights')).toContainText('1-0')
+    await expect(liveWindowPage.getByTestId('live-insights-progress')).toContainText('100%')
+    await expect(liveWindowPage.getByTestId('live-insights-progress')).toContainText('14%')
+    await expect(liveWindowPage.getByTestId('live-tournament-insights')).not.toContainText(/Recent Results/i)
     await liveWindowPage.close()
 
     await page.goto(`/standings-window?tournamentId=${encodeURIComponent(tournamentId)}`)

@@ -147,14 +147,13 @@ export function computeSwissScores(
         for (const match of round.matches) {
             const homeScore = scores.get(match.homeTeamId)
 
-            // Handle BYE
+            // Handle BYE (unplayed round: awards points/bye count, does NOT add color per FIDE C.04.3 Art. 1.8)
             if (match.awayTeamId === null) {
                 if (homeScore) {
                     homeScore.hadBye = true
                     homeScore.byeCount++
                     homeScore.byeRound = round.roundNumber
                     homeScore.points += config.byeHandling.points
-                    homeScore.colorHistory.push('H') // Arbitrary for bye
                 }
                 continue
             }

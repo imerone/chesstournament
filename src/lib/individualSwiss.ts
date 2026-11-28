@@ -1039,14 +1039,58 @@ export function generateIndividualSwissPairings(
         }
       }
     } else {
+      // Enforce FIDE C.04.3 criteria precedence ([C1] > [C3] > [C4] > [C5]):
+      // Search strict Pass 1 (C1 + C3) across BYE candidates (ordered lowest score first)
+      // before relaxing C3 (Pass 2) or allowing forced rematches (Pass 3).
       for (const candBye of byeCandidates) {
-        const res = attemptWithPool(orderedIds.filter((id) => id !== candBye))
-        if (res.pairs) {
+        const p1 = solveDutchPairings(
+          orderedIds.filter((id) => id !== candBye),
+          histories,
+          !avoidRematches,
+          maxConsecutive,
+          false
+        )
+        if (p1) {
           byeId = candBye
-          rawPairs = res.pairs
-          usedRelaxedC3 = res.relaxedC3
-          usedForcedRematch = res.forcedRematch
+          rawPairs = p1
           break
+        }
+      }
+
+      if (!rawPairs) {
+        for (const candBye of byeCandidates) {
+          const p2 = solveDutchPairings(
+            orderedIds.filter((id) => id !== candBye),
+            histories,
+            !avoidRematches,
+            maxConsecutive,
+            true
+          )
+          if (p2) {
+            byeId = candBye
+            rawPairs = p2
+            usedRelaxedC3 = true
+            break
+          }
+        }
+      }
+
+      if (!rawPairs && options?.allowForcedRematch && avoidRematches) {
+        for (const candBye of byeCandidates) {
+          const p3 = solveDutchPairings(
+            orderedIds.filter((id) => id !== candBye),
+            histories,
+            true,
+            maxConsecutive,
+            true
+          )
+          if (p3) {
+            byeId = candBye
+            rawPairs = p3
+            usedRelaxedC3 = true
+            usedForcedRematch = true
+            break
+          }
         }
       }
     }

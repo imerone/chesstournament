@@ -10,7 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Activity, Award, Calendar, CheckCircle2, Clock, Layers, MapPin, Maximize2, Minimize2, Moon, RefreshCw, Sun, Trophy, Users } from 'lucide-react'
+import { Activity, Award, Calendar, CheckCircle2, Layers, MapPin, Maximize2, Minimize2, Moon, RefreshCw, Sun, Trophy, Users } from 'lucide-react'
 import { PublicQrSharePanel } from '../components/Common/QrCodeSvg'
 import { useTranslation, type Language } from '../i18n'
 import { getBrandingConfig, resolveBrandingTemplate } from '../lib/branding'
@@ -722,20 +722,22 @@ export default function LiveHallWindow({ initialMode = 'standings' }: { initialM
             </div>
 
             {/* Progress Bar & Boards Summary */}
-            <div className="live-insights-block">
+            <div className="live-insights-block" data-testid="live-insights-progress">
               <div className="live-insights-row">
-                <span className="live-insights-label">{t.v3.liveHall.tournamentProgress}</span>
-                <strong className="live-insights-value">{insights.overallProgressPct}%</strong>
+                <span className="live-insights-label">
+                  {t.v3.liveHall.boardsDone}: <strong>{insights.currentRoundFinishedBoards}/{insights.currentRoundTotalBoards}</strong>
+                </span>
+                <strong className="live-insights-value">{insights.currentRoundProgressPct}%</strong>
               </div>
               <div className="live-progress-track">
                 <div
                   className="live-progress-fill"
-                  style={{ width: `${insights.overallProgressPct}%`, backgroundColor: brand.accentHex }}
+                  style={{ width: `${insights.currentRoundProgressPct}%`, backgroundColor: brand.accentHex }}
                 />
               </div>
               <div className="live-insights-submeta">
                 <span>
-                  {t.v3.liveHall.boardsDone}: <strong>{insights.currentRoundFinishedBoards}/{insights.currentRoundTotalBoards}</strong>
+                  {t.v3.liveHall.tournamentProgress}: <strong>{insights.overallProgressPct}%</strong>
                 </span>
                 <span>
                   <strong>{insights.participantCount}</strong>{' '}
@@ -799,35 +801,6 @@ export default function LiveHallWindow({ initialMode = 'standings' }: { initialM
                 </div>
               </div>
             )}
-
-            {/* Recent Completed Results */}
-            <div className="live-insights-block">
-              <div className="live-insights-section-title">
-                <Clock size={12} style={{ color: brand.accentHex }} />
-                <span>{t.v3.liveHall.recentResults}</span>
-              </div>
-              {insights.recentResults.length === 0 ? (
-                <div style={{ fontSize: '11px', color: 'var(--text-tertiary)', lineHeight: 1.35 }}>
-                  {t.v3.liveHall.noResultsYet}
-                </div>
-              ) : (
-                <div className="live-insights-list">
-                  {insights.recentResults.map((res) => (
-                    <div key={res.id} className="live-insights-result-row">
-                      <span className="live-insights-result-tag">
-                        {t.v3.liveHall.roundPrefix}{res.roundNumber}·{res.boardNumber}
-                      </span>
-                      <span className="live-insights-result-names" title={`${res.whiteLabel} — ${res.blackLabel}`}>
-                        <span style={{ fontWeight: res.winnerSide === 'white' ? 700 : 500 }}>{res.whiteLabel}</span>
-                        <span style={{ color: 'var(--text-tertiary)', margin: '0 3px' }}>–</span>
-                        <span style={{ fontWeight: res.winnerSide === 'black' ? 700 : 500 }}>{res.blackLabel}</span>
-                      </span>
-                      <span className="live-insights-result-score">{res.resultText}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
           </section>
         </aside>
       </main>

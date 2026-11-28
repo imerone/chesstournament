@@ -272,4 +272,45 @@ describe('Phase 5 — Live Standings & Current Round Windows', () => {
     expect(teamInsights.topThree[0].name).toBe('Team Alpha')
     expect(teamInsights.recentResults[0].resultText).toBe('1.5:0.5')
   })
+
+  it('does not double-count a locked or completed active round in overallProgressPct across multi-round Swiss', () => {
+    const { ws, participants } = makeIndividualWorkspace()
+    const multiTour: Tournament = {
+      ...ws.tournament,
+      swiss: {
+        rounds: 7,
+        double: false,
+        points: { win: 1, draw: 0.5, loss: 0 },
+        pairingMethod: 'dutch',
+        avoidRematches: true,
+        colorBalance: true,
+        byeHandling: { enabled: true, points: 1, maxByesPerTeam: 1 },
+        tiebreakOrder: ['buchholz_cut1', 'buchholz', 'wins'],
+      },
+      rounds: [
+        {
+          ...ws.tournament.rounds[0],
+          status: 'completed',
+          isLocked: true,
+          matches: [
+            {
+              ...ws.tournament.rounds[0].matches[0],
+              games: [{ ...ws.tournament.rounds[0].matches[0].games[0], result: '1-0' }],
+            },
+          ],
+        },
+      ],
+    }
+
+    const standings = computeLiveStandingsDisplayData(multiTour, participants, [], [], 'en')
+    const roundView = computeCurrentRoundDisplayData(multiTour, participants, [], [], 'en')
+    const insights = computeLiveBroadcastInsights(multiTour, participants, [], [], standings, roundView)
+
+    expect(insights.currentRoundFinishedBoards).toBe(1)
+    expect(insights.currentRoundTotalBoards).toBe(1)
+    expect(insights.currentRoundProgressPct).toBe(100)
+    // 1 of 7 rounds done = Math.round(1/7 * 100) = 14%, NEVER double-counted to 29%
+    expect(insights.overallProgressPct).toBe(14)
+    expect(insights.roundsCompleted).toBe(1)
+  })
 })

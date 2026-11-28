@@ -647,6 +647,7 @@ describe('v3.1 Simplified Reports & Branding Templates', () => {
     expect(suite.results.duplicateOpponents.valid).toBe(true)
     expect(suite.results.byeDistribution.valid).toBe(true)
     expect(suite.results.colorBalance.valid).toBe(true)
+    expect(suite.results.colorBalance.warnings).toEqual([])
     expect(suite.results.pairingConsistency.valid).toBe(true)
 
     // 2. Game Statistics Audit (70 OTB played games + 7 BYEs separated cleanly)

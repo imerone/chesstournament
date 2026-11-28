@@ -9,6 +9,8 @@ import {
 import { calculateIndividualTournamentStandings, splitCategoryStandings } from '../individualStandings'
 import { auditIndividualRoundPairings } from '../pairingValidation'
 import { computeTournamentAnalytics } from '../analytics'
+import { computeSwissScores } from '../swiss'
+import { validateColorBalance } from '../swiss.validation'
 import type { GameResult, Match, Participant, Round, SwissConfig, Tournament } from '../../types'
 
 function buildParticipants(count: number, tournamentId = 't-audit'): Participant[] {
@@ -651,5 +653,107 @@ describe('Curius Swiss Engine Full FIDE Dutch Audit & Regression Suite', () => {
     expect(standings[1].directEncounterApplied).toBe(true)
     expect(standings[1].directEncounterScore).toBe(1)
     expect(standings[2].directEncounterScore).toBe(0)
+  })
+
+  it('prefers strict Pass 1 [C1+C3] BYE candidate over Pass 2 C3 violation when both are in same lowest score group', () => {
+    const p9 = buildParticipants(9, 't-bye-c3')
+    const base = buildSwissTournament(p9, 5, 't-bye-c3')
+
+    const makeMatch = (roundId: string, idx: number, w: string, b: string | null, res: GameResult): Match => ({
+      id: `${roundId}-m${idx}`,
+      roundId,
+      matchType: 'individual',
+      boardNumber: idx + 1,
+      homeTeamId: w,
+      awayTeamId: b,
+      games: [{
+        id: `${roundId}-g${idx}`,
+        matchId: `${roundId}-m${idx}`,
+        deskNumber: 1,
+        whitePlayerId: w,
+        blackPlayerId: b ?? 'BYE',
+        result: res,
+      }],
+    })
+
+    const t9: Tournament = {
+      ...base,
+      rounds: [
+        {
+          id: 'r1', roundNumber: 1, status: 'completed', startTime: null, isLocked: true,
+          matches: [
+            makeMatch('r1', 0, 'p-05', 'p-03', '0-1'),
+            makeMatch('r1', 1, 'p-06', 'p-04', '0-1'),
+            makeMatch('r1', 2, 'p-02', 'p-07', '1-0'),
+            makeMatch('r1', 3, 'p-09', 'p-08', '1-0'),
+            makeMatch('r1', 4, 'p-01', null, 'BYE'),
+          ],
+        },
+        {
+          id: 'r2', roundNumber: 2, status: 'completed', startTime: null, isLocked: true,
+          matches: [
+            makeMatch('r2', 0, 'p-03', 'p-06', '1-0'),
+            makeMatch('r2', 1, 'p-04', 'p-07', '1-0'),
+            makeMatch('r2', 2, 'p-01', 'p-05', '1-0'),
+            makeMatch('r2', 3, 'p-02', 'p-08', '1-0'),
+            makeMatch('r2', 4, 'p-09', null, 'BYE'),
+          ],
+        },
+        {
+          id: 'r3', roundNumber: 3, status: 'completed', startTime: null, isLocked: true,
+          matches: [
+            makeMatch('r3', 0, 'p-03', 'p-07', '1-0'),
+            makeMatch('r3', 1, 'p-04', 'p-05', '1-0'),
+            makeMatch('r3', 2, 'p-01', 'p-08', '1-0'),
+            makeMatch('r3', 3, 'p-06', 'p-09', '0-1'),
+            makeMatch('r3', 4, 'p-02', null, 'BYE'),
+          ],
+        },
+      ],
+    }
+
+    const r4 = generateIndividualSwissPairings(t9, p9, 3)
+    expect(r4.error).toBeUndefined()
+    expect(r4.warnings.some((w) => w.code === 'COLOR_STREAK_RELAXED' || w.code === 'COLOR_STREAK_VIOLATION')).toBe(false)
+    expect(r4.pairings.every((d) => !d.isRematch && d.colorPenalty < 50000)).toBe(true)
+    const byeDec = r4.pairings.find((d) => d.isBye)
+    expect(byeDec?.whiteParticipantId).not.toBe('p-08')
+  })
+
+  it('does not pollute colorHistory with fake Home colors when computing BYE scores in swiss.ts', () => {
+    const participants = buildParticipants(5, 't-bye-color')
+    const base = buildSwissTournament(participants, 3, 't-bye-color')
+    const tWithBye: Tournament = {
+      ...base,
+      rounds: [
+        {
+          id: 'r1', roundNumber: 1, status: 'completed', startTime: null, isLocked: true,
+          matches: [
+            { id: 'm1', roundId: 'r1', matchType: 'individual', boardNumber: 1, homeTeamId: 'p-01', awayTeamId: 'p-02', games: [{ id: 'g1', matchId: 'm1', deskNumber: 1, whitePlayerId: 'p-01', blackPlayerId: 'p-02', result: '1-0' }] },
+            { id: 'm2', roundId: 'r1', matchType: 'individual', boardNumber: 2, homeTeamId: 'p-03', awayTeamId: 'p-04', games: [{ id: 'g2', matchId: 'm2', deskNumber: 1, whitePlayerId: 'p-03', blackPlayerId: 'p-04', result: '1-0' }] },
+            { id: 'm3', roundId: 'r1', matchType: 'individual', boardNumber: 3, homeTeamId: 'p-05', awayTeamId: null, games: [{ id: 'g3', matchId: 'm3', deskNumber: 1, whitePlayerId: 'p-05', blackPlayerId: 'BYE', result: 'BYE' }] },
+          ],
+        },
+        {
+          id: 'r2', roundNumber: 2, status: 'completed', startTime: null, isLocked: true,
+          matches: [
+            { id: 'm4', roundId: 'r2', matchType: 'individual', boardNumber: 1, homeTeamId: 'p-05', awayTeamId: 'p-01', games: [{ id: 'g4', matchId: 'm4', deskNumber: 1, whitePlayerId: 'p-05', blackPlayerId: 'p-01', result: '0-1' }] },
+            { id: 'm5', roundId: 'r2', matchType: 'individual', boardNumber: 2, homeTeamId: 'p-02', awayTeamId: 'p-03', games: [{ id: 'g5', matchId: 'm5', deskNumber: 1, whitePlayerId: 'p-02', blackPlayerId: 'p-03', result: '0-1' }] },
+          ],
+        },
+        {
+          id: 'r3', roundNumber: 3, status: 'completed', startTime: null, isLocked: true,
+          matches: [
+            { id: 'm6', roundId: 'r3', matchType: 'individual', boardNumber: 1, homeTeamId: 'p-05', awayTeamId: 'p-02', games: [{ id: 'g6', matchId: 'm6', deskNumber: 1, whitePlayerId: 'p-05', blackPlayerId: 'p-02', result: '1-0' }] },
+          ],
+        },
+      ],
+    }
+
+    const teams = participants.map((p) => ({ id: p.id, name: p.fullName, code: p.id, createdAt: p.createdAt }))
+    const scores = computeSwissScores(tWithBye, teams)
+    expect(scores.get('p-05')!.colorHistory).toEqual(['H', 'H'])
+    const colorCheck = validateColorBalance(tWithBye, teams)
+    expect(colorCheck.warnings).toEqual([])
   })
 })

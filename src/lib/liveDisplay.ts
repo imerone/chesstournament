@@ -354,7 +354,14 @@ export function computeLiveBroadcastInsights(
     1,
     tournament.swiss?.rounds || tournament.rounds.length || 1
   )
-  const roundsCompleted = tournament.rounds.filter((r) => r.status === 'completed' || r.isLocked).length
+  const roundsCompleted = tournament.rounds.filter((r) => {
+    if (r.status === 'completed' || r.isLocked) return true
+    if (r.matches.length === 0) return false
+    return r.matches.every((m) =>
+      m.awayTeamId === null ||
+      (m.games.length > 0 && m.games.every((g) => g.result !== null && g.result !== 'DISPUTED'))
+    )
+  }).length
 
   const currentRoundTotalBoards = roundData.matches.length
   const currentRoundFinishedBoards = roundData.matches.filter((m) => m.isComplete).length
@@ -363,19 +370,25 @@ export function computeLiveBroadcastInsights(
       ? Math.round((currentRoundFinishedBoards / currentRoundTotalBoards) * 100)
       : 0
 
+  let summedRoundFraction = 0
+  for (const r of tournament.rounds) {
+    if (r.status === 'completed' || r.isLocked) {
+      summedRoundFraction += 1
+    } else if (r.matches.length > 0) {
+      const doneInRound = r.matches.filter((m) =>
+        m.awayTeamId === null ||
+        (m.games.length > 0 && m.games.every((g) => g.result !== null && g.result !== 'DISPUTED'))
+      ).length
+      summedRoundFraction += doneInRound / r.matches.length
+    }
+  }
+
   const overallProgressPct =
     tournament.status === 'completed'
       ? 100
       : tournament.rounds.length === 0
         ? 0
-        : Math.min(
-            100,
-            Math.round(
-              ((roundsCompleted + (roundsCompleted < totalConfiguredRounds ? currentRoundProgressPct / 100 : 0)) /
-                totalConfiguredRounds) *
-                100
-            )
-          )
+        : Math.min(100, Math.round((summedRoundFraction / totalConfiguredRounds) * 100))
 
   const topThree: LiveLeaderSummary[] = isIndividual
     ? standingsData.overallIndividual.slice(0, 3).map((s) => ({
