@@ -196,7 +196,7 @@ export default function TournamentWizard({
             {/* ONLY TWO TEMPLATE CHOICES */}
             <div>
               <label className="form-label">{t.v3.wizard.chooseTemplate}</label>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '12px' }}>
+              <div className="grid-responsive-2" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '12px' }}>
                 {(['narxoz', 'curius'] as BrandingTemplate[]).map((tpl) => {
                   const cfg = getBrandingConfig(tpl, language)
                   const isSelected = selectedTemplate === tpl

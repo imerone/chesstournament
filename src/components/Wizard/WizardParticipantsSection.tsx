@@ -390,7 +390,7 @@ export default function WizardParticipantsSection({
 
                 {quickError && <div className="text-xs text-error mb-xs">{quickError}</div>}
 
-                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 90px auto', gap: '6px', alignItems: 'center' }}>
+                <div className="wizard-participants-quick-grid" style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 90px auto', gap: '6px', alignItems: 'center' }}>
                   <input
                     type="text"
                     className="form-input"

@@ -156,7 +156,7 @@ export default function GlobalPlayersPage() {
 
   const headerAndTabs = (
     <>
-      <div className="flex justify-between items-center mb-md">
+      <div className="flex justify-between items-center mb-md flex-wrap gap-md">
         <div>
           <h2 style={{
             fontSize: '32px',
@@ -183,7 +183,7 @@ export default function GlobalPlayersPage() {
         )}
       </div>
 
-      <div className="flex gap-sm mb-lg" style={{ borderBottom: '1px solid var(--border-light)', paddingBottom: '12px' }}>
+      <div className="flex gap-sm mb-lg flex-wrap" style={{ borderBottom: '1px solid var(--border-light)', paddingBottom: '12px' }}>
         <button
           type="button"
           className={`btn btn-sm ${rosterTab === 'participants' ? 'btn-primary' : 'btn-ghost'}`}
@@ -220,12 +220,15 @@ export default function GlobalPlayersPage() {
       {headerAndTabs}
 
       {/* Stats Bar */}
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(3, 1fr)',
-        gap: '16px',
-        marginBottom: '28px',
-      }}>
+      <div
+        className="grid-responsive-3"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+          gap: '16px',
+          marginBottom: '28px',
+        }}
+      >
         <div style={{
           padding: '20px 24px',
           borderRadius: '16px',
@@ -639,25 +642,26 @@ export default function GlobalPlayersPage() {
         /* ==============================
            LIST VIEW — Flat table-like
            ============================== */
-        <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-          {/* Table Header */}
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: '70px 1fr 200px 100px',
-            padding: '14px 24px',
-            backgroundColor: 'var(--bg-elevated)',
-            borderBottom: '1px solid var(--border-light)',
-            fontSize: '11px',
-            fontWeight: '700',
-            color: 'var(--text-tertiary)',
-            textTransform: 'uppercase',
-            letterSpacing: '0.08em',
-          }}>
-            <span>{t.game.desk}</span>
-            <span>{t.player.name}</span>
-            <span>{t.player.team}</span>
-            <span style={{ textAlign: 'right' }}>{t.common.action}</span>
-          </div>
+        <div className="card table-container" style={{ padding: 0, overflowX: 'auto' }}>
+          <div style={{ minWidth: '520px' }}>
+            {/* Table Header */}
+            <div style={{
+              display: 'grid',
+              gridTemplateColumns: '70px 1fr 200px 100px',
+              padding: '14px 24px',
+              backgroundColor: 'var(--bg-elevated)',
+              borderBottom: '1px solid var(--border-light)',
+              fontSize: '11px',
+              fontWeight: '700',
+              color: 'var(--text-tertiary)',
+              textTransform: 'uppercase',
+              letterSpacing: '0.08em',
+            }}>
+              <span>{t.game.desk}</span>
+              <span>{t.player.name}</span>
+              <span>{t.player.team}</span>
+              <span style={{ textAlign: 'right' }}>{t.common.action}</span>
+            </div>
 
           {/* List items */}
           {filteredPlayers.map((player) => {
@@ -742,6 +746,7 @@ export default function GlobalPlayersPage() {
               </div>
             )
           })}
+          </div>
         </div>
       )}
 

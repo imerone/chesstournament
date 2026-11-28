@@ -377,7 +377,7 @@ export default function TournamentStandings() {
                 <h3 className="modal-title">{t.v3.common.tiebreakAudit} — {inspectRow.fullName}</h3>
               </div>
               <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', fontSize: '12px' }}>
+                <div className="grid-responsive-4" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', fontSize: '12px' }}>
                   <div style={{ padding: '8px', background: 'var(--bg-elevated)', borderRadius: '6px' }}>
                     {t.v3.standings.points}: <strong>{inspectRow.points}</strong>
                   </div>
@@ -397,41 +397,43 @@ export default function TournamentStandings() {
                   {' '}• {t.v3.common.dropCut1Hint}
                 </div>
 
-                <table className="w-full" style={{ fontSize: '12px', borderCollapse: 'collapse' }}>
-                  <thead>
-                    <tr style={{ background: 'var(--bg-elevated)', textAlign: 'left' }}>
-                      <th style={{ padding: '6px 8px' }}>{t.v3.common.rd}</th>
-                      <th style={{ padding: '6px 8px' }}>{t.v3.common.color}</th>
-                      <th style={{ padding: '6px 8px' }}>{t.v3.common.opponent}</th>
-                      <th style={{ padding: '6px 8px' }}>{t.v3.rounds.result}</th>
-                      <th style={{ padding: '6px 8px' }}>{t.v3.common.playerPts}</th>
-                      <th style={{ padding: '6px 8px' }}>{t.v3.common.oppRaw}</th>
-                      <th style={{ padding: '6px 8px' }}>{t.v3.common.bhContrib}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {inspectRow.tiebreakBreakdown.map((d) => (
-                      <tr
-                        key={d.roundNumber}
-                        style={{
-                          borderTop: '1px solid var(--border-light)',
-                          opacity: d.droppedInCut1 ? 0.55 : 1,
-                          textDecoration: d.droppedInCut1 ? 'line-through' : 'none',
-                        }}
-                      >
-                        <td style={{ padding: '6px 8px' }}>R{d.roundNumber}</td>
-                        <td style={{ padding: '6px 8px' }}>{d.color}</td>
-                        <td style={{ padding: '6px 8px' }}>{d.opponentName}</td>
-                        <td style={{ padding: '6px 8px' }}>{d.result || '—'}</td>
-                        <td style={{ padding: '6px 8px' }}>{d.playerPointsEarned}</td>
-                        <td style={{ padding: '6px 8px' }}>{d.opponentRawScore}</td>
-                        <td style={{ padding: '6px 8px', fontWeight: 600 }}>
-                          {d.opponentBuchholzScore.toFixed(1)}
-                        </td>
+                <div className="table-container" style={{ overflowX: 'auto' }}>
+                  <table className="w-full" style={{ fontSize: '12px', borderCollapse: 'collapse' }}>
+                    <thead>
+                      <tr style={{ background: 'var(--bg-elevated)', textAlign: 'left' }}>
+                        <th style={{ padding: '6px 8px' }}>{t.v3.common.rd}</th>
+                        <th style={{ padding: '6px 8px' }}>{t.v3.common.color}</th>
+                        <th style={{ padding: '6px 8px' }}>{t.v3.common.opponent}</th>
+                        <th style={{ padding: '6px 8px' }}>{t.v3.rounds.result}</th>
+                        <th style={{ padding: '6px 8px' }}>{t.v3.common.playerPts}</th>
+                        <th style={{ padding: '6px 8px' }}>{t.v3.common.oppRaw}</th>
+                        <th style={{ padding: '6px 8px' }}>{t.v3.common.bhContrib}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {inspectRow.tiebreakBreakdown.map((d) => (
+                        <tr
+                          key={d.roundNumber}
+                          style={{
+                            borderTop: '1px solid var(--border-light)',
+                            opacity: d.droppedInCut1 ? 0.55 : 1,
+                            textDecoration: d.droppedInCut1 ? 'line-through' : 'none',
+                          }}
+                        >
+                          <td style={{ padding: '6px 8px' }}>R{d.roundNumber}</td>
+                          <td style={{ padding: '6px 8px' }}>{d.color}</td>
+                          <td style={{ padding: '6px 8px' }}>{d.opponentName}</td>
+                          <td style={{ padding: '6px 8px' }}>{d.result || '—'}</td>
+                          <td style={{ padding: '6px 8px' }}>{d.playerPointsEarned}</td>
+                          <td style={{ padding: '6px 8px' }}>{d.opponentRawScore}</td>
+                          <td style={{ padding: '6px 8px', fontWeight: 600 }}>
+                            {d.opponentBuchholzScore.toFixed(1)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
               <div className="modal-footer">
                 <button className="btn btn-primary" onClick={() => setInspectRow(null)}>{t.v3.common.close}</button>

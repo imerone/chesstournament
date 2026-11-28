@@ -35,7 +35,7 @@ export default function GlobalHomePage() {
                 className="card mb-xl"
                 style={{
                     background: 'linear-gradient(135deg, var(--bg-surface) 0%, var(--bg-elevated) 100%)',
-                    padding: '60px 48px',
+                    padding: 'clamp(28px, 5vw, 60px) clamp(16px, 4vw, 48px)',
                     textAlign: 'center',
                     position: 'relative',
                     overflow: 'hidden',
@@ -68,7 +68,7 @@ export default function GlobalHomePage() {
                     </div>
 
                     <h1 style={{
-                        fontSize: '40px',
+                        fontSize: 'clamp(26px, 6vw, 40px)',
                         fontWeight: '900',
                         color: 'var(--text-primary)',
                         marginBottom: '12px',
@@ -78,15 +78,15 @@ export default function GlobalHomePage() {
                     </h1>
 
                     <p style={{
-                        fontSize: '20px',
+                        fontSize: 'clamp(15px, 3vw, 20px)',
                         color: 'var(--text-secondary)',
-                        marginBottom: '32px',
+                        marginBottom: '28px',
                         lineHeight: '1.6'
                     }}>
                         {t.common.professionalManager}
                     </p>
 
-                    <div className="flex justify-center gap-md">
+                    <div className="flex justify-center gap-md flex-wrap">
                         <Link to="/tournaments" className="btn btn-primary btn-lg">
                             <Plus size={20} />
                             {workspaces.length === 0 ? t.tournament.create : t.common.viewTournaments}

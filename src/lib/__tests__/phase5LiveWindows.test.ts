@@ -7,6 +7,7 @@ import type { Participant, Player, Team, Tournament } from '../../types'
 import type { WorkspaceLike } from '../liveDisplay'
 import {
   computeCurrentRoundDisplayData,
+  computeLiveBroadcastInsights,
   computeLiveStandingsDisplayData,
   resolveLiveTournament,
 } from '../liveDisplay'
@@ -239,5 +240,36 @@ describe('Phase 5 — Live Standings & Current Round Windows', () => {
     const emptyRound = computeCurrentRoundDisplayData(ws.tournament, participants, [], [], 'kz')
     expect(emptyRound.hasMatches).toBe(false)
     expect(emptyRound.roundNumber).toBe(0)
+  })
+
+  it('computes accurate Tournament Insights (progress, W/D/B split, Top 3 leaders, recent results) for both individual and team tournaments', () => {
+    const { ws, participants } = makeIndividualWorkspace()
+    ws.tournament.rounds[0].matches[0].games[0].result = '1-0'
+
+    const standings = computeLiveStandingsDisplayData(ws.tournament, participants, [], [], 'en')
+    const roundView = computeCurrentRoundDisplayData(ws.tournament, participants, [], [], 'en')
+    const insights = computeLiveBroadcastInsights(ws.tournament, participants, [], [], standings, roundView)
+
+    expect(insights.participantCount).toBe(2)
+    expect(insights.whiteWins).toBe(1)
+    expect(insights.blackWins).toBe(0)
+    expect(insights.draws).toBe(0)
+    expect(insights.currentRoundFinishedBoards).toBe(1)
+    expect(insights.currentRoundTotalBoards).toBe(1)
+    expect(insights.currentRoundProgressPct).toBe(100)
+    expect(insights.topThree[0].name).toBe('Alibek Student')
+    expect(insights.topThree[0].points).toBe(1)
+    expect(insights.recentResults).toHaveLength(1)
+    expect(insights.recentResults[0].resultText).toBe('1-0')
+    expect(insights.recentResults[0].winnerSide).toBe('white')
+
+    // Also verify Team Tournament insights aggregation
+    const teamWs = makeTeamWorkspace()
+    const teamStandings = computeLiveStandingsDisplayData(teamWs.ws.tournament, [], teamWs.teams, teamWs.players, 'en')
+    const teamRound = computeCurrentRoundDisplayData(teamWs.ws.tournament, [], teamWs.teams, teamWs.players, 'en')
+    const teamInsights = computeLiveBroadcastInsights(teamWs.ws.tournament, [], teamWs.teams, teamWs.players, teamStandings, teamRound)
+    expect(teamInsights.participantCount).toBe(2)
+    expect(teamInsights.topThree[0].name).toBe('Team Alpha')
+    expect(teamInsights.recentResults[0].resultText).toBe('1.5:0.5')
   })
 })

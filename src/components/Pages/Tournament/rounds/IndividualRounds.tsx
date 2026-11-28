@@ -302,7 +302,7 @@ export default function IndividualRounds() {
                 <th style={{ textAlign: 'center', width: '70px' }}>{t.v3.rounds.board}</th>
                 <th>{t.v3.rounds.white}</th>
                 <th>{t.v3.rounds.black}</th>
-                <th style={{ width: '320px' }}>{t.v3.rounds.result}</th>
+                <th style={{ minWidth: '220px' }}>{t.v3.rounds.result}</th>
               </tr>
             </thead>
             <tbody>

@@ -124,7 +124,7 @@ export default function TournamentReports() {
       )}
 
       {/* ONLY THREE CLEAN REPORT OUTPUT OPTIONS */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '18px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', gap: '18px' }}>
         {/* A. NARXOZ UNIVERSITY OFFICIAL REPORT */}
         <div className="card" style={{ padding: '22px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '16px', borderTop: '3px solid #991b2e' }} data-testid="report-card-narxoz">
           <div>
@@ -228,20 +228,20 @@ export default function TournamentReports() {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                style={{ flex: 1, justifyContent: 'flex-start' }}
+                style={{ flex: 1, minWidth: 0, justifyContent: 'flex-start', whiteSpace: 'normal', textAlign: 'left', lineHeight: 1.25 }}
                 disabled={generating !== null || rounds.length === 0}
                 onClick={() => runReport('round_pairing_sheet', 'download', activeRoundIdx)}
                 data-testid="download-current-round-sheet"
               >
-                <Download size={14} /> {t.v3.reports.currentRoundSheet}
+                <Download size={14} style={{ flexShrink: 0 }} /> <span>{t.v3.reports.currentRoundSheet}</span>
               </button>
             </div>
 
             {/* Selected round sheet */}
-            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
               <select
                 className="form-select"
-                style={{ width: 'auto', padding: '6px 10px', fontSize: '12px' }}
+                style={{ flex: '1 1 130px', minWidth: 0, width: 'auto', padding: '6px 10px', fontSize: '12px', minHeight: '34px' }}
                 value={selectedRoundIdx}
                 onChange={(e) => setSelectedRoundIdx(Number(e.target.value))}
                 disabled={rounds.length === 0}
@@ -269,12 +269,12 @@ export default function TournamentReports() {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                style={{ flex: 1, justifyContent: 'flex-start' }}
+                style={{ flex: '1 1 150px', minWidth: 0, justifyContent: 'flex-start', whiteSpace: 'normal', textAlign: 'left', lineHeight: 1.25 }}
                 disabled={generating !== null || rounds.length === 0}
                 onClick={() => runReport('round_pairing_sheet', 'download', selectedRoundIdx)}
                 data-testid="download-selected-round-sheet"
               >
-                <Download size={14} /> {t.v3.reports.selectedRoundSheet}
+                <Download size={14} style={{ flexShrink: 0 }} /> <span>{t.v3.reports.selectedRoundSheet}</span>
               </button>
             </div>
 
@@ -292,12 +292,12 @@ export default function TournamentReports() {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                style={{ flex: 1, justifyContent: 'flex-start' }}
+                style={{ flex: 1, minWidth: 0, justifyContent: 'flex-start', whiteSpace: 'normal', textAlign: 'left', lineHeight: 1.25 }}
                 disabled={generating !== null}
                 onClick={() => runReport('final_standings_sheet', 'download')}
                 data-testid="download-standings-sheet"
               >
-                <Trophy size={14} /> {t.v3.reports.finalStandingsSheet}
+                <Trophy size={14} style={{ flexShrink: 0 }} /> <span>{t.v3.reports.finalStandingsSheet}</span>
               </button>
             </div>
           </div>

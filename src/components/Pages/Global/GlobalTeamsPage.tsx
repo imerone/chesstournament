@@ -132,7 +132,7 @@ export default function GlobalTeamsPage() {
   return (
     <div className="animate-fade-in">
       {/* Page Header */}
-      <div className="flex justify-between items-center mb-xl">
+      <div className="flex justify-between items-center mb-xl flex-wrap gap-md">
         <div>
           <h2 style={{
             fontSize: '32px',
@@ -170,12 +170,15 @@ export default function GlobalTeamsPage() {
       )}
 
       {/* Stats Bar */}
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(3, 1fr)',
-        gap: '16px',
-        marginBottom: '28px',
-      }}>
+      <div
+        className="grid-responsive-3"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+          gap: '16px',
+          marginBottom: '28px',
+        }}
+      >
         <div style={{
           padding: '20px 24px',
           borderRadius: '16px',
@@ -298,7 +301,7 @@ export default function GlobalTeamsPage() {
             onChange={(e) => setSearchQuery(e.target.value)}
           />
         </div>
-        <div style={{ position: 'relative' }}>
+        <div style={{ position: 'relative', flex: '1 1 140px', minWidth: 0 }}>
           <select
             className="form-select"
             value={filterRoster}
@@ -308,7 +311,7 @@ export default function GlobalTeamsPage() {
               fontSize: '14px',
               borderRadius: '12px',
               appearance: 'none',
-              minWidth: '150px',
+              width: '100%',
             }}
           >
             <option value="all">{t.team.allRosters}</option>
@@ -324,7 +327,7 @@ export default function GlobalTeamsPage() {
             pointerEvents: 'none',
           }} />
         </div>
-        <div style={{ position: 'relative' }}>
+        <div style={{ position: 'relative', flex: '1 1 140px', minWidth: 0 }}>
           <select
             className="form-select"
             value={sortBy}
@@ -334,7 +337,7 @@ export default function GlobalTeamsPage() {
               fontSize: '14px',
               borderRadius: '12px',
               appearance: 'none',
-              minWidth: '150px',
+              width: '100%',
             }}
           >
             <option value="name">{t.team.sortByName}</option>
@@ -361,6 +364,7 @@ export default function GlobalTeamsPage() {
             onClick={() => setViewMode('cards')}
             style={{
               padding: '8px 14px',
+              minHeight: '34px',
               fontSize: '13px',
               fontWeight: '600',
               border: 'none',
@@ -377,6 +381,7 @@ export default function GlobalTeamsPage() {
             onClick={() => setViewMode('table')}
             style={{
               padding: '8px 14px',
+              minHeight: '34px',
               fontSize: '13px',
               fontWeight: '600',
               border: 'none',
@@ -485,7 +490,7 @@ export default function GlobalTeamsPage() {
       ) : (
         <div style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 280px), 1fr))',
           gap: '16px',
         }}>
           {filteredTeams.map((team, index) => {

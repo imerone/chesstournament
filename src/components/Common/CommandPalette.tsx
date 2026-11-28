@@ -131,7 +131,7 @@ export default function CommandPalette({
                 className="command-palette"
                 onClick={(e) => e.stopPropagation()}
                 style={{
-                    width: '560px',
+                    width: 'min(560px, calc(100vw - 24px))',
                     maxHeight: '420px',
                     background: 'var(--bg-surface)',
                     borderRadius: '16px',

@@ -131,7 +131,7 @@ export default function TournamentsPage() {
           </button>
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))', gap: '18px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 280px), 1fr))', gap: '18px' }}>
           {workspaces.map((workspace) => {
             const tournament = workspace.tournament
             const isIndividual = tournament.tournamentType === 'individual'

@@ -309,12 +309,15 @@ export default function KnockoutRounds() {
             </div>
 
             {/* Two-column: left = match list, right = detail */}
-            <div style={{
-                display: 'grid',
-                gridTemplateColumns: activeMatchId ? '1fr 1fr' : '1fr',
-                gap: '12px',
-                alignItems: 'start',
-            }}>
+            <div
+                className="knockout-rounds-split"
+                style={{
+                    display: 'grid',
+                    gridTemplateColumns: activeMatchId ? '1fr 1fr' : '1fr',
+                    gap: '12px',
+                    alignItems: 'start',
+                }}
+            >
                 {/* Left: Match List for active round */}
                 {activeRound && (
                     <div style={{

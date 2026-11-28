@@ -196,7 +196,7 @@ export default function GlobalParticipantsTab() {
           <p className="m-0 text-secondary">{t.v3?.participants?.noParticipants || 'No participants found.'}</p>
         </div>
       ) : (
-        <div className="card overflow-x-auto" style={{ padding: 0 }}>
+        <div className="card table-container" style={{ padding: 0, overflowX: 'auto' }}>
           <table className="table w-full">
             <thead>
               <tr>
@@ -403,7 +403,7 @@ export default function GlobalParticipantsTab() {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
+              <div className="grid-responsive-3" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '10px' }}>
                 <div className="card" style={{ padding: '10px 12px' }}>
                   <div className="text-xs text-tertiary">{t.v3.participants.gender}</div>
                   <div className="font-bold text-sm" style={{ textTransform: 'capitalize' }}>{detailTarget.gender}</div>

@@ -13,6 +13,7 @@ export interface WorkspaceLike {
   isActive?: boolean
 }
 import { getTranslationsForLanguage, type Language } from '../i18n'
+import { computeTournamentAnalytics, type TournamentAnalyticsSummary } from './analytics'
 import { calculateIndividualTournamentStandings, splitCategoryStandings } from './individualStandings'
 import {
   calculateKnockoutStandings,
@@ -78,6 +79,46 @@ export interface LiveCurrentRoundViewData {
   roundStatus: string
   hasMatches: boolean
   matches: LiveRoundMatchRow[]
+}
+
+export interface LiveLeaderSummary {
+  id: string
+  rankLabel: string
+  name: string
+  points: number
+  wins: number
+  tiebreak: number
+}
+
+export interface RecentCompletedResult {
+  id: string
+  roundNumber: number
+  boardNumber: number
+  whiteLabel: string
+  blackLabel: string
+  resultText: string
+  winnerSide: 'white' | 'black' | 'draw' | 'bye'
+}
+
+export interface LiveBroadcastInsights {
+  participantCount: number
+  completedGames: number
+  totalGames: number
+  playedGames: number
+  whiteWins: number
+  blackWins: number
+  draws: number
+  byes: number
+  roundsGenerated: number
+  roundsCompleted: number
+  totalConfiguredRounds: number
+  currentRoundFinishedBoards: number
+  currentRoundTotalBoards: number
+  currentRoundProgressPct: number
+  overallProgressPct: number
+  topThree: LiveLeaderSummary[]
+  recentResults: RecentCompletedResult[]
+  analytics: TournamentAnalyticsSummary
 }
 
 /**
@@ -296,5 +337,143 @@ export function computeCurrentRoundDisplayData(
     roundStatus: round.status || (round.isLocked ? 'completed' : 'in_progress'),
     hasMatches: matches.length > 0,
     matches,
+  }
+}
+
+export function computeLiveBroadcastInsights(
+  tournament: Tournament,
+  participants: Participant[],
+  teams: Team[],
+  players: Player[],
+  standingsData: LiveStandingsViewData,
+  roundData: LiveCurrentRoundViewData
+): LiveBroadcastInsights {
+  const analytics = computeTournamentAnalytics(tournament, participants, teams, players)
+  const isIndividual = tournament.tournamentType === 'individual'
+  const totalConfiguredRounds = Math.max(
+    1,
+    tournament.swiss?.rounds || tournament.rounds.length || 1
+  )
+  const roundsCompleted = tournament.rounds.filter((r) => r.status === 'completed' || r.isLocked).length
+
+  const currentRoundTotalBoards = roundData.matches.length
+  const currentRoundFinishedBoards = roundData.matches.filter((m) => m.isComplete).length
+  const currentRoundProgressPct =
+    currentRoundTotalBoards > 0
+      ? Math.round((currentRoundFinishedBoards / currentRoundTotalBoards) * 100)
+      : 0
+
+  const overallProgressPct =
+    tournament.status === 'completed'
+      ? 100
+      : tournament.rounds.length === 0
+        ? 0
+        : Math.min(
+            100,
+            Math.round(
+              ((roundsCompleted + (roundsCompleted < totalConfiguredRounds ? currentRoundProgressPct / 100 : 0)) /
+                totalConfiguredRounds) *
+                100
+            )
+          )
+
+  const topThree: LiveLeaderSummary[] = isIndividual
+    ? standingsData.overallIndividual.slice(0, 3).map((s) => ({
+        id: s.participantId,
+        rankLabel: s.rankLabel,
+        name: s.fullName,
+        points: s.points,
+        wins: s.wins,
+        tiebreak: s.buchholzCut1,
+      }))
+    : standingsData.teamRows.slice(0, 3).map((tm) => ({
+        id: tm.teamId,
+        rankLabel: String(tm.rank),
+        name: tm.teamName,
+        points: tm.points,
+        wins: tm.wins,
+        tiebreak: tm.tiebreakPrimary,
+      }))
+
+  const pMap = new Map(participants.map((p) => [p.id, p.fullName]))
+  const tMap = new Map(teams.map((tm) => [tm.id, tm.name]))
+  const recentResults: RecentCompletedResult[] = []
+
+  const reversedRounds = [...tournament.rounds].reverse()
+  for (const r of reversedRounds) {
+    const reversedMatches = [...r.matches].reverse()
+    for (let idx = 0; idx < reversedMatches.length; idx++) {
+      if (recentResults.length >= 4) break
+      const m = reversedMatches[idx]
+      const boardNumber = m.boardNumber ?? r.matches.length - idx
+
+      if (isIndividual) {
+        const whiteLabel = pMap.get(m.homeTeamId) || m.homeTeamId
+        if (m.awayTeamId === null) continue
+        const blackLabel = pMap.get(m.awayTeamId) || m.awayTeamId
+        const res = m.games[0]?.result ?? null
+        if (!res || res === 'DISPUTED' || res === 'UNPLAYED' || res === 'BYE') continue
+
+        const winnerSide: RecentCompletedResult['winnerSide'] =
+          res === '1-0' || res === '1-0F'
+            ? 'white'
+            : res === '0-1' || res === '0-1F'
+              ? 'black'
+              : 'draw'
+        recentResults.push({
+          id: `${r.roundNumber}-${m.id}-${res}`,
+          roundNumber: r.roundNumber,
+          boardNumber,
+          whiteLabel,
+          blackLabel,
+          resultText: res === '0.5-0.5' ? '½–½' : res,
+          winnerSide,
+        })
+      } else {
+        if (m.awayTeamId === null) continue
+        const allResolved =
+          m.games.length > 0 && m.games.every((g) => g.result !== null && g.result !== 'DISPUTED')
+        if (!allResolved) continue
+        const whiteLabel = tMap.get(m.homeTeamId) || m.homeTeamId
+        const blackLabel = tMap.get(m.awayTeamId) || m.awayTeamId
+        const score = calculateMatchScore(m, players)
+        const winnerSide: RecentCompletedResult['winnerSide'] =
+          score.home > score.away ? 'white' : score.away > score.home ? 'black' : 'draw'
+        recentResults.push({
+          id: `${r.roundNumber}-${m.id}-${score.home}-${score.away}`,
+          roundNumber: r.roundNumber,
+          boardNumber,
+          whiteLabel,
+          blackLabel,
+          resultText: `${score.home}:${score.away}`,
+          winnerSide,
+        })
+      }
+    }
+    if (recentResults.length >= 4) break
+  }
+
+  return {
+    participantCount: isIndividual
+      ? participants.filter((p) => p.registrationStatus !== 'withdrawn' && p.registrationStatus !== 'disqualified')
+          .length
+      : teams.length,
+    completedGames: analytics.completedGames,
+    totalGames: analytics.totalGames,
+    playedGames: analytics.playedGames,
+    whiteWins: analytics.whiteWins,
+    blackWins: analytics.blackWins,
+    draws: analytics.draws,
+    byes: analytics.byes,
+    roundsGenerated: tournament.rounds.length,
+    roundsCompleted,
+    totalConfiguredRounds: tournament.swiss?.rounds || tournament.rounds.length,
+    currentRoundFinishedBoards,
+    currentRoundTotalBoards,
+    currentRoundProgressPct,
+    overallProgressPct,
+    topThree,
+    recentResults,
+    analytics,
   }
 }

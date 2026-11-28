@@ -314,7 +314,7 @@ export function AdminUsers() {
                     {!isSelf ? (
                       <select
                         className="form-select"
-                        style={{ width: 'auto', padding: '4px 8px', fontSize: '12px' }}
+                        style={{ width: 'auto', minHeight: '34px', padding: '6px 10px', fontSize: '12px' }}
                         value={user.role}
                         disabled={isBusy}
                         data-testid={`role-select-${user.username}`}

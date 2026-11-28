@@ -674,18 +674,34 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     expect(liveOverflow).toBeLessThanOrEqual(4)
     await liveWin.setViewportSize({ width: 1440, height: 900 })
 
-    // Confirm resolved QR URL points to reachable LAN IP (not localhost/127.0.0.1), uses short /s/CODE format with NO hash bloat
-    await expect(liveWin.getByTestId('qr-resolved-url')).not.toContainText(/localhost|127\.0\.0\.1|#/)
-    await expect(liveWin.getByTestId('live-qr-card')).toContainText(/Cloud DB Synced/i)
-    const qrUrlDisplayed = (await liveWin.getByTestId('qr-resolved-url').innerText()).trim()
+    await expect(liveWin.getByTestId('live-qr-card')).toBeVisible()
+    await expect(liveWin.getByTestId('live-qr-section-title')).toBeVisible()
+    await expect(liveWin.locator('[data-testid="qr-code-svg"] path').nth(1)).toHaveAttribute('d', /M\d+/)
+    // Live Tournament Window shows ONLY minimal title + QR code (no URL, sync, export, copy, player-search, or address controls)
+    await expect(liveWin.getByTestId('qr-resolved-url')).toHaveCount(0)
+    await expect(liveWin.getByTestId('qr-retry-sync-btn')).toHaveCount(0)
+    await expect(liveWin.getByTestId('qr-download-png-btn')).toHaveCount(0)
+    await expect(liveWin.getByTestId('qr-download-svg-btn')).toHaveCount(0)
+    await expect(liveWin.getByTestId('qr-copy-url-btn')).toHaveCount(0)
+    await expect(liveWin.getByTestId('live-qr-spectator-link')).toHaveCount(0)
+    await expect(liveWin.getByTestId('qr-custom-origin-input')).toHaveCount(0)
+
+    await liveWin.close()
+
+    // Full QR sharing controls remain intact on the Tournament Dashboard
+    await page.goto('/tournament/dashboard')
+    await expect(page.getByTestId('live-qr-card')).toBeVisible()
+    await expect(page.getByTestId('qr-resolved-url')).not.toContainText(/localhost|127\.0\.0\.1|#/)
+    await expect(page.getByTestId('live-qr-card')).toContainText(/Cloud DB Synced/i)
+    const qrUrlDisplayed = (await page.getByTestId('qr-resolved-url').innerText()).trim()
     expect(qrUrlDisplayed).toMatch(/\/s\/[A-Z0-9]{6}$/)
     expect(qrUrlDisplayed).not.toContain(tId)
     const tCode = qrUrlDisplayed.split('/s/')[1]
 
-    // Verify SVG download produces valid SVG XML
+    // Verify SVG download produces valid SVG XML on Dashboard
     const [svgDl] = await Promise.all([
-      liveWin.waitForEvent('download'),
-      liveWin.getByTestId('qr-download-svg-btn').click(),
+      page.waitForEvent('download'),
+      page.getByTestId('qr-download-svg-btn').click(),
     ])
     const svgPath = await svgDl.path()
     expect(svgDl.suggestedFilename()).toMatch(/\.svg$/)
@@ -695,8 +711,8 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
 
     // Verify PNG download AND actually decode the PNG image pixels with jsQR camera decoder!
     const [pngDl] = await Promise.all([
-      liveWin.waitForEvent('download'),
-      liveWin.getByTestId('qr-download-png-btn').click(),
+      page.waitForEvent('download'),
+      page.getByTestId('qr-download-png-btn').click(),
     ])
     const pngPath = await pngDl.path()
     expect(pngDl.suggestedFilename()).toMatch(/\.png$/)
@@ -705,8 +721,6 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     const decodedQr = jsQR(new Uint8ClampedArray(pngParsed.data), pngParsed.width, pngParsed.height)
     expect(decodedQr).not.toBeNull()
     expect(decodedQr!.data).toBe(qrUrlDisplayed)
-
-    await liveWin.close()
 
     // Simulate a COMPLETELY SEPARATE mobile phone (empty localStorage, zero auth, mobile UA, iPhone size)
     // opening the EXACT short LAN URL decoded from the downloaded QR PNG!
@@ -812,12 +826,16 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await loginAsAdmin(page)
     await resetE2EWorkspace(page)
 
-    // Create a tournament with full Narxoz metadata (university/org, venue, date) to stress-test header fitting
+    // Create a tournament with full Narxoz metadata (university/org, venue, date) + 2 players to stress-test header & live broadcast
     await page.goto('/tournaments')
     await page.getByTestId('create-tournament-btn').click()
     await page.getByTestId('wizard-template-narxoz').click()
     const longTitle = 'Narxoz President Cup International Championship 2026'
     await page.fill('#wizard-name', longTitle)
+    await page.getByTestId('wizard-participants-toggle').click()
+    await page.getByTestId('wizard-bulk-paste-toggle').click()
+    await page.getByTestId('wizard-bulk-textarea').fill('Broadcast Alpha\nBroadcast Beta')
+    await page.getByTestId('wizard-bulk-add-btn').click()
     await page.getByTestId('wizard-submit-btn').click()
     await expect(page).toHaveURL(/\/tournament\/dashboard/)
     await expect(page.locator('.app-header')).toContainText(longTitle)
@@ -886,8 +904,27 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
 
     // Check Live Tournament Window (/standings-window & /round-window) on Desktop, Tablet, 390px & 320px Mobile
     await page.setViewportSize({ width: 1440, height: 900 })
+    // Generate Round 1 to verify broadcast pairings, Tournament Insights & zero-reload auto-sync
+    await page.goto('/tournament/rounds')
+    await page.getByTestId('generate-next-round-btn').click()
+    await expect(page.locator('[data-testid="rounds-main-table"] tbody tr')).toHaveCount(1)
+
+    const liveWindowPage = await page.context().newPage()
+    await liveWindowPage.goto(`/round-window?tournamentId=${encodeURIComponent(tournamentId)}`)
+    await expect(liveWindowPage.getByTestId('live-window-header')).toBeVisible()
+    await expect(liveWindowPage.getByTestId('live-tournament-insights')).toBeVisible()
+    await expect(liveWindowPage.getByTestId('live-round-table')).toContainText('Broadcast Alpha')
+
+    // Update board result in organizer window & verify live window updates AUTOMATICALLY without reloading
+    await page.getByTestId('board-1-res-1-0').click()
+    await expect(liveWindowPage.getByTestId('live-round-table')).toContainText('1-0')
+    await expect(liveWindowPage.getByTestId('live-tournament-insights')).toContainText('Broadcast Alpha')
+    await expect(liveWindowPage.getByTestId('live-tournament-insights')).toContainText('1-0')
+    await liveWindowPage.close()
+
     await page.goto(`/standings-window?tournamentId=${encodeURIComponent(tournamentId)}`)
     await expect(page.getByTestId('live-window-header')).toBeVisible()
+    await expect(page.getByTestId('live-tournament-insights')).toBeVisible()
     const desktopLiveQrBox = await page.getByTestId('qr-code-svg').boundingBox()
     expect(desktopLiveQrBox).toBeTruthy()
     expect(desktopLiveQrBox!.width).toBeLessThanOrEqual(148)
@@ -898,6 +935,7 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     ]) {
       await page.goto(url)
       await expect(page.getByTestId('live-window-header')).toBeVisible()
+      await expect(page.getByTestId('live-tournament-insights')).toBeVisible()
       for (const vp of [
         { width: 1440, height: 900 },
         { width: 1024, height: 768 },
@@ -913,11 +951,14 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
           const controls = header?.querySelector('.live-hall-controls')?.getBoundingClientRect()
           const qrCard = document.querySelector('[data-testid="live-qr-card"]') as HTMLElement | null
           const qrRect = qrCard?.getBoundingClientRect()
+          const insightsCard = document.querySelector('[data-testid="live-tournament-insights"]') as HTMLElement | null
+          const insightsRect = insightsCard?.getBoundingClientRect()
           return {
             overflow,
             headerRight: headerRect?.right ?? 0,
             controlsRight: controls?.right ?? 0,
             qrRight: qrRect?.right ?? 0,
+            insightsRight: insightsRect?.right ?? 0,
             innerWidth: window.innerWidth,
           }
         })
@@ -925,11 +966,13 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
         expect(liveMetrics.headerRight).toBeLessThanOrEqual(liveMetrics.innerWidth + 1)
         expect(liveMetrics.controlsRight).toBeLessThanOrEqual(liveMetrics.innerWidth + 1)
         expect(liveMetrics.qrRight).toBeLessThanOrEqual(liveMetrics.innerWidth + 1)
+        expect(liveMetrics.insightsRight).toBeLessThanOrEqual(liveMetrics.innerWidth + 1)
       }
     }
 
-    // Verify RU & KZ switching inside live window on mobile doesn't cause overflow
+    // Verify RU & KZ & theme toggle inside live window on mobile don't cause overflow
     await page.setViewportSize({ width: 360, height: 780 })
+    await page.getByTestId('live-theme-toggle').click()
     for (const langBtn of ['live-lang-ru', 'live-lang-kz', 'live-lang-en'] as const) {
       await page.getByTestId(langBtn).click()
       const langOverflow = await page.evaluate(
@@ -937,6 +980,7 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
       )
       expect(langOverflow, `Live lang ${langBtn} @ 360px`).toBeLessThanOrEqual(2)
     }
+    await page.getByTestId('live-theme-toggle').click()
 
     expect(errors).toEqual([])
   })
@@ -1044,6 +1088,91 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await page.click('.auth-submit-btn')
     await expect(page).toHaveURL(/\/login$/)
     await expect(page.getByTestId('login-error-banner')).toContainText(/disabled/i)
+
+    expect(errors).toEqual([])
+  })
+
+  test('6. Mobile responsiveness regression suite across 320px/375px/390px/430px/768px & mobile navigation workflows', async ({
+    page,
+  }) => {
+    const errors: string[] = []
+    page.on('pageerror', (err) => errors.push(err.message))
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') errors.push(msg.text())
+    })
+
+    // 1. Auth topbar must NOT overlap auth card on 320x568
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto('/login')
+    const loginOverlap = await page.evaluate(() => {
+      const topbar = document.querySelector('.auth-topbar')?.getBoundingClientRect()
+      const card = document.querySelector('.auth-card')?.getBoundingClientRect()
+      return {
+        overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        topbarBottom: topbar?.bottom ?? 0,
+        cardTop: card?.top ?? 0,
+      }
+    })
+    expect(loginOverlap.overflowX).toBeLessThanOrEqual(1)
+    expect(loginOverlap.topbarBottom).toBeLessThanOrEqual(loginOverlap.cardTop + 1)
+
+    await page.goto('/register')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+
+    // 2. Admin portal mobile navigation & zero overflow on 320px and 768px
+    await loginAsAdmin(page)
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto('/admin')
+    await expect(page.getByTestId('admin-mobile-nav')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+
+    await page.getByTestId('admin-mobile-nav').locator('a[href="/admin/users"]').click()
+    await expect(page).toHaveURL(/\/admin\/users/)
+    await expect(page.getByTestId('admin-users-table')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+
+    await page.setViewportSize({ width: 768, height: 1024 })
+    await expect(page.getByTestId('admin-mobile-nav')).toBeVisible()
+
+    // 3. Global Teams, Players, Home, Tournaments zero horizontal overflow across mobile widths
+    for (const width of [320, 375, 390, 430]) {
+      await page.setViewportSize({ width, height: 812 })
+      for (const route of ['/', '/tournaments', '/teams', '/players']) {
+        await page.goto(route)
+        const ox = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+        expect(ox, `${route} @ ${width}px`).toBeLessThanOrEqual(1)
+      }
+    }
+
+    // 4. Create tournament via Wizard modal at 320px, use Mobile Tournament Bottom Nav + More Sheet
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto('/tournaments')
+    await page.getByTestId('create-tournament-btn').click()
+    await expect(page.getByTestId('tournament-wizard-modal')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+    await page.fill('#wizard-name', 'Mobile Regression Cup 2026')
+    await page.getByTestId('wizard-submit-btn').click()
+    await expect(page).toHaveURL(/\/tournament\/dashboard/)
+
+    await expect(page.getByTestId('mobile-bottom-nav')).toBeVisible()
+    await expect(page.getByTestId('mobile-more-menu-btn')).toBeVisible()
+
+    // Open More Drawer -> verify tournament + global routes and navigate to Reports
+    await page.getByTestId('mobile-more-menu-btn').click()
+    await expect(page.getByTestId('mobile-more-drawer')).toBeVisible()
+    await page.getByTestId('mobile-more-drawer').locator('a[href="/tournament/reports"]').click()
+    await expect(page).toHaveURL(/\/tournament\/reports/)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+
+    const reportBtnRight = await page.getByTestId('download-selected-round-sheet').evaluate((el) => el.getBoundingClientRect().right)
+    expect(reportBtnRight).toBeLessThanOrEqual(321)
+
+    // Verify language toggle and persistence after reload on mobile
+    await page.locator('.mobile-app-header button', { hasText: 'RU' }).click()
+    await expect(page.getByTestId('mobile-bottom-nav')).toContainText('Обзор')
+    await page.reload()
+    await expect(page.getByTestId('mobile-bottom-nav')).toContainText('Обзор')
+    await page.locator('.mobile-app-header button', { hasText: 'EN' }).click()
 
     expect(errors).toEqual([])
   })

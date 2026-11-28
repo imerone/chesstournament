@@ -22,6 +22,8 @@ import {
   Calendar,
   MapPin,
   Building2,
+  Menu,
+  ArrowLeft,
 } from 'lucide-react'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
 import { useTranslation, type Language } from '../../i18n'
@@ -34,7 +36,7 @@ import CommandPalette from '../Common/CommandPalette'
 const FORMAT_COLORS: Record<string, string> = {
   round_robin: '#2563eb', // clean professional blue
   swiss: '#16a34a',      // success green
-  knockout: '#3b82f6',   
+  knockout: '#3b82f6',
   custom: '#2563eb',
 }
 
@@ -94,8 +96,9 @@ export default function ModernLayout() {
   const exitWorkspace = useWorkspaceStore((state) => state.exitWorkspace)
   const closeWorkspace = useWorkspaceStore((state) => state.closeWorkspace)
 
-  // Command Palette state
+  // Command Palette & Mobile Navigation Drawer state
   const [paletteOpen, setPaletteOpen] = useState(false)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
 
   useEffect(() => {
@@ -170,12 +173,20 @@ export default function ModernLayout() {
 
   // --- Mobile Layout Rendering ---
   if (isMobile) {
-    const mobileNavItems = [
-      { path: '/', icon: Home, label: t.nav.home || 'Home' },
-      { path: '/tournaments', icon: Trophy, label: t.nav.tournaments || 'Tournaments' },
-      { path: '/teams', icon: Users, label: t.nav.teams || 'Teams' },
-      { path: '/players', icon: UserCircle, label: t.nav.players || 'Players' }
-    ]
+    const mobileNavItems = isInTournament
+      ? [
+          { path: '/tournament/dashboard', icon: LayoutDashboard, label: t.v3.nav.overview },
+          { path: '/tournament/participants', icon: UsersIcon, label: t.v3.nav.participants },
+          { path: '/tournament/rounds', icon: Layers, label: t.v3.nav.rounds },
+          { path: '/tournament/standings', icon: BarChart3, label: t.v3.nav.standings },
+        ]
+      : [
+          { path: '/', icon: Home, label: t.v3.nav.home },
+          { path: '/tournaments', icon: Trophy, label: t.v3.nav.tournaments },
+          { path: '/teams', icon: Users, label: t.v3.nav.teams },
+          { path: '/players', icon: UserCircle, label: t.nav.players },
+          ...(isAdmin() ? [{ path: '/admin', icon: Shield, label: t.v3.nav.admin }] : []),
+        ]
 
     return (
       <div className="app-container mobile-mode" style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh', color: 'var(--text-primary)' }}>
@@ -219,6 +230,7 @@ export default function ModernLayout() {
                 onClick={toggleTheme}
                 className="btn btn-ghost btn-icon mobile-icon-btn"
                 title={theme === 'light' ? t.v3.common.switchToDark : t.v3.common.switchToLight}
+                aria-label={theme === 'light' ? t.v3.common.switchToDark : t.v3.common.switchToLight}
               >
                 {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
               </button>
@@ -228,6 +240,7 @@ export default function ModernLayout() {
                 onClick={handleLogout}
                 className="btn btn-ghost btn-icon text-error mobile-icon-btn"
                 title={t.auth.logout}
+                aria-label={t.auth.logout}
               >
                 <LogOut size={15} />
               </button>
@@ -277,7 +290,7 @@ export default function ModernLayout() {
         <main
           className="page-container"
           data-active-tournament-id={activeTournament?.id || ''}
-          style={{ flex: 1, paddingBottom: '74px', boxSizing: 'border-box' }}
+          style={{ flex: 1, paddingBottom: '78px', boxSizing: 'border-box' }}
         >
           <Suspense fallback={null}>
             <Outlet />
@@ -287,13 +300,14 @@ export default function ModernLayout() {
         {/* Mobile Bottom Tab Bar */}
         <nav
           className="mobile-bottom-nav"
+          data-testid="mobile-bottom-nav"
           style={{
             position: 'fixed',
             bottom: 0,
             left: 0,
             right: 0,
             zIndex: 100,
-            height: '60px',
+            height: '62px',
             background: 'var(--bg-surface)',
             backdropFilter: 'blur(20px)',
             borderTop: '1px solid var(--border-color)',
@@ -311,6 +325,7 @@ export default function ModernLayout() {
               <NavLink
                 key={item.path}
                 to={item.path}
+                onClick={() => setMobileMenuOpen(false)}
                 style={{
                   display: 'flex',
                   flex: '1 1 0%',
@@ -321,8 +336,8 @@ export default function ModernLayout() {
                   gap: '2px',
                   textDecoration: 'none',
                   color: isActive ? activeBrand.accentHex : 'var(--text-secondary)',
-                  fontSize: '9px',
-                  fontWeight: 500,
+                  fontSize: '11px',
+                  fontWeight: isActive ? 700 : 500,
                   height: '100%',
                   transition: 'color 0.2s',
                 }}
@@ -330,13 +345,141 @@ export default function ModernLayout() {
                 <item.icon size={18} style={{
                   color: isActive ? activeBrand.accentHex : 'var(--text-secondary)',
                 }} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%', padding: '0 2px' }}>
                   {item.label}
                 </span>
               </NavLink>
             )
           })}
+
+          {isInTournament && (
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              data-testid="mobile-more-menu-btn"
+              style={{
+                display: 'flex',
+                flex: '1 1 0%',
+                minWidth: 0,
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '2px',
+                background: 'transparent',
+                border: 'none',
+                color: mobileMenuOpen ? activeBrand.accentHex : 'var(--text-secondary)',
+                fontSize: '11px',
+                fontWeight: mobileMenuOpen ? 700 : 500,
+                height: '100%',
+                cursor: 'pointer',
+              }}
+            >
+              <Menu size={18} />
+              <span>{t.common.action}</span>
+            </button>
+          )}
         </nav>
+
+        {/* Mobile Full Navigation Drawer (Tournament Pages, Live Windows, Global Routes, Exit Tournament) */}
+        {mobileMenuOpen && (
+          <div
+            className="mobile-more-backdrop"
+            onClick={() => setMobileMenuOpen(false)}
+            data-testid="mobile-more-drawer"
+          >
+            <div className="mobile-more-sheet" onClick={(e) => e.stopPropagation()}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                <strong style={{ fontSize: '15px', color: 'var(--text-primary)' }}>
+                  {isInTournament && activeTournament ? activeTournament.name : t.app.name}
+                </strong>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="btn btn-ghost btn-icon"
+                  aria-label={t.v3.common.close}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {isInTournament && (
+                <>
+                  <div className="mobile-sheet-section-title">{t.v3.nav.tournaments}</div>
+                  <div className="mobile-sheet-grid">
+                    {tournamentNavItems.map((item) => (
+                      <NavLink
+                        key={item.path}
+                        to={item.path}
+                        onClick={() => setMobileMenuOpen(false)}
+                        className={({ isActive }) => `mobile-sheet-item ${isActive ? 'active' : ''}`}
+                      >
+                        <item.icon size={16} />
+                        <span>{item.label}</span>
+                      </NavLink>
+                    ))}
+                  </div>
+
+                  <div className="mobile-sheet-section-title" style={{ marginTop: '12px' }}>
+                    {t.v3.nav.liveStandings}
+                  </div>
+                  <div className="mobile-sheet-grid">
+                    {liveWindowItems.map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false)
+                          item.onClick()
+                        }}
+                        className="mobile-sheet-item"
+                      >
+                        <item.icon size={16} />
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              <div className="mobile-sheet-section-title" style={{ marginTop: '12px' }}>
+                {t.nav.home}
+              </div>
+              <div className="mobile-sheet-grid">
+                {globalNavItems.map((item) => (
+                  <NavLink
+                    key={item.path}
+                    to={item.path}
+                    onClick={() => {
+                      setMobileMenuOpen(false)
+                      if (isInTournament) exitWorkspace()
+                    }}
+                    className="mobile-sheet-item"
+                  >
+                    <item.icon size={16} />
+                    <span>{item.label}</span>
+                  </NavLink>
+                ))}
+              </div>
+
+              {isInTournament && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false)
+                    exitWorkspace()
+                    navigate('/tournaments')
+                  }}
+                  className="btn btn-secondary w-full"
+                  style={{ marginTop: '14px', justifyContent: 'center' }}
+                  data-testid="mobile-exit-tournament-btn"
+                >
+                  <ArrowLeft size={16} />
+                  <span>{t.v3.nav.exitTournament}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Global Toast Banner Notification */}
         {toastMessage && (

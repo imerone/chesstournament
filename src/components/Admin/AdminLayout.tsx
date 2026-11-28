@@ -154,14 +154,45 @@ export function AdminLayout() {
             <button
               type="button"
               onClick={toggleTheme}
-              className="btn btn-ghost btn-icon btn-sm"
+              className="btn btn-ghost btn-icon btn-sm mobile-icon-btn"
               aria-label={t.v3.auth.switchTheme}
-              style={{ width: '30px', height: '30px', minHeight: '30px', padding: 0 }}
+              style={{ width: '34px', height: '34px', minHeight: '34px', padding: 0 }}
             >
               {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
             </button>
           </div>
         </header>
+
+        {/* Mobile / Tablet Admin Navigation (shown when sidebar collapses <= 768px) */}
+        <nav className="admin-mobile-nav" aria-label={t.v3.admin.systemAdmin} data-testid="admin-mobile-nav">
+          {navItems.map((item) => (
+            <NavLink
+              key={item.path}
+              to={item.path}
+              end={item.end}
+              className={({ isActive }) => `admin-mobile-nav-link ${isActive ? 'active' : ''}`}
+            >
+              <item.icon size={15} />
+              <span>{item.label}</span>
+            </NavLink>
+          ))}
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="admin-mobile-nav-link"
+          >
+            <ArrowLeft size={15} />
+            <span>{t.v3.admin.backToPlatform}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="admin-mobile-nav-link text-error"
+          >
+            <LogOut size={15} />
+            <span>{tr('auth.logout')}</span>
+          </button>
+        </nav>
 
         <main className="page-container">
           <Outlet />

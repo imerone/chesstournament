@@ -131,7 +131,7 @@ export default function SwissRounds() {
                 padding: '14px 0 12px',
                 marginBottom: '16px',
             }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '10px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '10px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                         <div style={{
                             width: '32px', height: '32px', borderRadius: '8px',
@@ -210,13 +210,16 @@ export default function SwissRounds() {
             </AnimatePresence>
 
             {/* ── Main Layout ───────────────────────────────────────────────────────── */}
-            <div style={{
-                display: 'grid',
-                gridTemplateColumns: sidebarOpen ? '1fr 256px' : '1fr',
-                gap: '16px',
-                alignItems: 'start',
-                transition: 'grid-template-columns 0.2s',
-            }}>
+            <div
+                className="swiss-rounds-split"
+                style={{
+                    display: 'grid',
+                    gridTemplateColumns: sidebarOpen ? '1fr 256px' : '1fr',
+                    gap: '16px',
+                    alignItems: 'start',
+                    transition: 'grid-template-columns 0.2s',
+                }}
+            >
                 {/* Left: Rounds */}
                 <div>
                     {rounds.length === 0 ? (
