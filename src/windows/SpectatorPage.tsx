@@ -251,7 +251,6 @@ const SpectatorPage: React.FC = () => {
     return `${p.currentStreak.count} ${label}`
   }
 
-  const comparePrimaryPlayer = selectedPlayer || roster?.players[0] || null
   const isCompletedTournament = Boolean(
     roster && (roster.status === 'completed' || (roster.totalRounds > 0 && roster.completedRounds >= roster.totalRounds))
   )
@@ -1170,9 +1169,9 @@ const SpectatorPage: React.FC = () => {
         {/* ================================================================
             VIEW 4: LIGHTWEIGHT PLAYER COMPARE
            ================================================================ */}
-        {loadStatus === 'ok' && roster && activeTab === 'compare' && comparePrimaryPlayer && (
+        {loadStatus === 'ok' && roster && activeTab === 'compare' && (
           <PlayerCompareView
-            primaryPlayer={comparePrimaryPlayer}
+            primaryPlayer={selectedPlayer}
             allPlayers={roster.players}
             rankingCriteria={roster.rankingCriteria}
             accentHex={brand.accentHex}

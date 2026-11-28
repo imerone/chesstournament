@@ -1,10 +1,10 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, Swords } from 'lucide-react'
 import type { PublicPlayerProfile, PublicRankingCriterionId } from '../../lib/spectatorDisplay'
 import { formatCriterionValue, getCriterionLabel, getRoundVisualMeta, type SpectatorTranslations } from './spectatorHelpers'
 
 interface PlayerCompareViewProps {
-  primaryPlayer: PublicPlayerProfile
+  primaryPlayer?: PublicPlayerProfile | null
   allPlayers: PublicPlayerProfile[]
   rankingCriteria: PublicRankingCriterionId[]
   accentHex: string
@@ -12,45 +12,106 @@ interface PlayerCompareViewProps {
   onSelectPrimary: (playerCode: string) => void
 }
 
+function resolveInitialPlayer1Code(
+  initialPrimary: PublicPlayerProfile | null | undefined,
+  allPlayers: PublicPlayerProfile[]
+): string {
+  if (initialPrimary && allPlayers.some((p) => p.playerCode === initialPrimary.playerCode)) {
+    return initialPrimary.playerCode
+  }
+  return allPlayers[0]?.playerCode || ''
+}
+
+function resolveDefaultPlayer2Code(
+  player1: PublicPlayerProfile | null,
+  allPlayers: PublicPlayerProfile[]
+): string {
+  if (!player1) return allPlayers[1]?.playerCode || ''
+  const candidates = allPlayers.filter((p) => p.playerCode !== player1.playerCode)
+  const neighbor =
+    player1.positionExplanation?.above?.targetCode ||
+    player1.positionExplanation?.below?.targetCode
+  if (neighbor && candidates.some((c) => c.playerCode === neighbor)) {
+    return neighbor
+  }
+  return candidates[0]?.playerCode || ''
+}
+
+function formatCompareOptionLabel(p: PublicPlayerProfile, earnedLabel: string): string {
+  return `#${p.rankLabel} ${p.fullName} (${formatCriterionValue(p.points, 'points')} ${earnedLabel})`
+}
+
 /**
- * Mobile-friendly side-by-side comparison of two players:
+ * Mobile-friendly side-by-side comparison of any two players:
  * Points, Rank, Record, Tiebreaks, Direct Head-to-Head game (if played), and dual Score Progression chart.
  */
 export const PlayerCompareView: React.FC<PlayerCompareViewProps> = ({
-  primaryPlayer,
+  primaryPlayer: initialPrimaryPlayer,
   allPlayers,
   rankingCriteria,
   accentHex,
   sp,
   onSelectPrimary,
 }) => {
-  const candidates = useMemo(
-    () => allPlayers.filter((p) => p.playerCode !== primaryPlayer.playerCode),
-    [allPlayers, primaryPlayer.playerCode]
+  const [player1Code, setPlayer1Code] = useState<string>(() =>
+    resolveInitialPlayer1Code(initialPrimaryPlayer, allPlayers)
   )
+  const [player2Code, setPlayer2Code] = useState<string>(() => {
+    const p1Code = resolveInitialPlayer1Code(initialPrimaryPlayer, allPlayers)
+    const p1 = allPlayers.find((p) => p.playerCode === p1Code) || allPlayers[0] || null
+    return resolveDefaultPlayer2Code(p1, allPlayers)
+  })
 
-  const defaultOtherCode = useMemo(() => {
-    const neighbor =
-      primaryPlayer.positionExplanation?.above?.targetCode ||
-      primaryPlayer.positionExplanation?.below?.targetCode ||
-      candidates[0]?.playerCode ||
-      ''
-    return neighbor
-  }, [primaryPlayer, candidates])
+  const prevPropPrimaryCodeRef = useRef<string | null>(initialPrimaryPlayer?.playerCode ?? null)
+  useEffect(() => {
+    const nextPropCode = initialPrimaryPlayer?.playerCode ?? null
+    if (!nextPropCode || nextPropCode === prevPropPrimaryCodeRef.current) return
+    prevPropPrimaryCodeRef.current = nextPropCode
+    setPlayer1Code(nextPropCode)
+    setPlayer2Code((prevP2) => {
+      if (prevP2 && prevP2 !== nextPropCode && allPlayers.some((p) => p.playerCode === prevP2)) {
+        return prevP2
+      }
+      const nextP1 = allPlayers.find((p) => p.playerCode === nextPropCode) || null
+      return resolveDefaultPlayer2Code(nextP1, allPlayers)
+    })
+  }, [initialPrimaryPlayer?.playerCode, allPlayers])
 
-  const [otherCode, setOtherCode] = useState<string>(defaultOtherCode)
+  const primaryPlayer = useMemo(() => {
+    return (
+      allPlayers.find((p) => p.playerCode === player1Code) ||
+      initialPrimaryPlayer ||
+      allPlayers[0] ||
+      null
+    )
+  }, [allPlayers, player1Code, initialPrimaryPlayer])
 
   const secondaryPlayer = useMemo(() => {
-    const explicit = candidates.find((p) => p.playerCode === otherCode)
-    return explicit || candidates[0] || null
-  }, [candidates, otherCode])
+    if (!primaryPlayer) return null
+    const explicit = allPlayers.find(
+      (p) => p.playerCode === player2Code && p.playerCode !== primaryPlayer.playerCode
+    )
+    if (explicit) return explicit
+    const fallbackCode = resolveDefaultPlayer2Code(primaryPlayer, allPlayers)
+    return allPlayers.find((p) => p.playerCode === fallbackCode) || null
+  }, [allPlayers, player2Code, primaryPlayer])
 
   const headToHeadGames = useMemo(() => {
-    if (!secondaryPlayer) return []
+    if (!primaryPlayer || !secondaryPlayer) return []
     return primaryPlayer.roundsHistory.filter((h) => h.opponentCode === secondaryPlayer.playerCode)
   }, [primaryPlayer, secondaryPlayer])
 
-  if (!secondaryPlayer) {
+  const handleSelectPlayer1 = (nextCode: string) => {
+    if (!nextCode || nextCode === secondaryPlayer?.playerCode) return
+    setPlayer1Code(nextCode)
+  }
+
+  const handleSelectPlayer2 = (nextCode: string) => {
+    if (!nextCode || nextCode === primaryPlayer?.playerCode) return
+    setPlayer2Code(nextCode)
+  }
+
+  if (!primaryPlayer || !secondaryPlayer) {
     return (
       <section className="sp-card" data-testid="spectator-compare-view">
         <div style={{ fontSize: '13px', color: 'var(--text-secondary)', textAlign: 'center', padding: '20px 8px' }}>
@@ -88,35 +149,69 @@ export const PlayerCompareView: React.FC<PlayerCompareViewProps> = ({
         </h2>
       </div>
 
-      {/* Opponent Selector */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-        <label htmlFor="compare-player-select" style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-secondary)' }}>
-          {sp.selectOpponentCompare}
-        </label>
-        <select
-          id="compare-player-select"
-          value={secondaryPlayer.playerCode}
-          onChange={(e) => setOtherCode(e.target.value)}
-          data-testid="compare-player-select"
-          className="form-input"
-          style={{ width: '100%', minHeight: '44px' }}
-        >
-          {candidates.map((c) => (
-            <option key={c.playerCode} value={c.playerCode}>
-              #{c.rankLabel} {c.fullName} ({formatCriterionValue(c.points, 'points')} {sp.earned})
-            </option>
-          ))}
-        </select>
+      {/* Independent Player 1 & Player 2 Selectors */}
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
+          gap: '10px',
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', minWidth: 0 }}>
+          <label htmlFor="compare-player1-select" style={{ fontSize: '12px', fontWeight: 700, color: accentHex }}>
+            {sp.selectPlayer1Compare}
+          </label>
+          <select
+            id="compare-player1-select"
+            value={primaryPlayer.playerCode}
+            onChange={(e) => handleSelectPlayer1(e.target.value)}
+            data-testid="compare-player1-select"
+            className="form-input"
+            style={{ width: '100%', minHeight: '44px' }}
+          >
+            {allPlayers.map((c) => (
+              <option key={c.playerCode} value={c.playerCode} disabled={c.playerCode === secondaryPlayer.playerCode}>
+                {formatCompareOptionLabel(c, sp.earned)}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', minWidth: 0 }}>
+          <label htmlFor="compare-player2-select" style={{ fontSize: '12px', fontWeight: 700, color: '#16a34a' }}>
+            {sp.selectPlayer2Compare}
+          </label>
+          <select
+            id="compare-player2-select"
+            value={secondaryPlayer.playerCode}
+            onChange={(e) => handleSelectPlayer2(e.target.value)}
+            data-testid="compare-player2-select"
+            className="form-input"
+            style={{ width: '100%', minHeight: '44px' }}
+          >
+            {allPlayers.map((c) => (
+              <option key={c.playerCode} value={c.playerCode} disabled={c.playerCode === primaryPlayer.playerCode}>
+                {formatCompareOptionLabel(c, sp.earned)}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* Player Headers */}
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '8px' }}>
-        <div
+        <button
+          type="button"
+          onClick={() => onSelectPrimary(primaryPlayer.playerCode)}
+          data-testid="compare-card-player1"
           style={{
             padding: '10px',
             borderRadius: '10px',
             border: `1.5px solid ${accentHex}`,
             backgroundColor: 'var(--brand-violet-subtle)',
+            color: 'var(--text-primary)',
+            textAlign: 'left',
+            cursor: 'pointer',
             minWidth: 0,
           }}
         >
@@ -124,10 +219,11 @@ export const PlayerCompareView: React.FC<PlayerCompareViewProps> = ({
           <div style={{ fontWeight: 800, fontSize: '14px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {primaryPlayer.fullName}
           </div>
-        </div>
+        </button>
         <button
           type="button"
           onClick={() => onSelectPrimary(secondaryPlayer.playerCode)}
+          data-testid="compare-card-player2"
           style={{
             padding: '10px',
             borderRadius: '10px',

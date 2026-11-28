@@ -761,6 +761,52 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await expect(phonePage.getByTestId('spectator-landing-hero')).toBeVisible()
     await expect(phonePage.locator('body')).toContainText('QR & Spectator Swiss Audit')
 
+    // Compare page works directly from landing without visiting any Profile page first,
+    // lists all participants in both dropdowns, supports independent changes, and blocks duplicate selection
+    await phonePage.getByTestId('spectator-tab-compare').click()
+    await expect(phonePage.getByTestId('spectator-compare-view')).toBeVisible()
+    const select1 = phonePage.getByTestId('compare-player1-select')
+    const select2 = phonePage.getByTestId('compare-player2-select')
+    await expect(select1).toBeVisible()
+    await expect(select2).toBeVisible()
+    const p1Options = select1.locator('option')
+    const p2Options = select2.locator('option')
+    const participantCount = await p1Options.count()
+    expect(participantCount).toBeGreaterThanOrEqual(4)
+    expect(await p2Options.count()).toBe(participantCount)
+
+    const initialP1 = await select1.inputValue()
+    const initialP2 = await select2.inputValue()
+    expect(initialP1).not.toBe(initialP2)
+    await expect(select1.locator(`option[value="${initialP2}"]`)).toBeDisabled()
+    await expect(select2.locator(`option[value="${initialP1}"]`)).toBeDisabled()
+
+    const thirdOptionVal = await p1Options.nth(2).getAttribute('value')
+    const fourthOptionVal = await p2Options.nth(3).getAttribute('value')
+    expect(thirdOptionVal).toBeTruthy()
+    expect(fourthOptionVal).toBeTruthy()
+    expect(thirdOptionVal).not.toBe(fourthOptionVal)
+
+    await select1.selectOption(thirdOptionVal!)
+    await select2.selectOption(fourthOptionVal!)
+    expect(await select1.inputValue()).toBe(thirdOptionVal)
+    expect(await select2.inputValue()).toBe(fourthOptionVal)
+    await expect(select1.locator(`option[value="${fourthOptionVal}"]`)).toBeDisabled()
+    await expect(select2.locator(`option[value="${thirdOptionVal}"]`)).toBeDisabled()
+    const thirdLabel = await p1Options.nth(2).innerText()
+    const fourthLabel = await p2Options.nth(3).innerText()
+    expect(thirdLabel).toMatch(/^#\S+\s+.+\(.+\)$/)
+    expect(fourthLabel).toMatch(/^#\S+\s+.+\(.+\)$/)
+    await expect(phonePage.getByTestId('compare-card-player1')).toContainText(
+      thirdLabel.replace(/^#\S+\s+/, '').replace(/\s+\([^)]*\)$/, '')
+    )
+    await expect(phonePage.getByTestId('compare-card-player2')).toContainText(
+      fourthLabel.replace(/^#\S+\s+/, '').replace(/\s+\([^)]*\)$/, '')
+    )
+
+    await phonePage.getByTestId('spectator-tab-search').click()
+    await expect(phonePage.getByTestId('spectator-landing-hero')).toBeVisible()
+
     // Partial & reversed-order search -> open dedicated Player Profile (/s/:code/p/:playerCode)
     await phonePage.getByTestId('spectator-search-input').fill('Tursyn Malika')
     const malikaBtn = phonePage.locator('[data-testid^="spectator-player-btn-"]').first()
@@ -803,6 +849,8 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await expect(phonePage.getByTestId('find-my-position-btn')).toBeVisible()
     await phonePage.getByTestId('spectator-tab-compare').click()
     await expect(phonePage.getByTestId('spectator-compare-view')).toBeVisible()
+    await expect(phonePage.getByTestId('compare-player1-select')).toBeVisible()
+    await expect(phonePage.getByTestId('compare-player2-select')).toBeVisible()
     await expect(phonePage.getByTestId('compare-head-to-head')).toBeVisible()
     await phonePage.getByTestId('spectator-tab-profile').click()
 

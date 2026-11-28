@@ -427,9 +427,65 @@ describe('Player Statistics Portal 2.0 (Search, Analytics Integrity, Tiebreak Ex
       expect(html).toContain('spectator-history-table')
       expect(html).toContain('spectator-standings-view')
       expect(html).toContain('spectator-compare-view')
+      expect(html).toContain('compare-player1-select')
+      expect(html).toContain('compare-player2-select')
+      expect(html).toContain(sp.selectPlayer1Compare)
+      expect(html).toContain(sp.selectPlayer2Compare)
+      expect(html).toContain('compare-card-player1')
+      expect(html).toContain('compare-card-player2')
       expect(html).toContain('find-my-position-btn')
       expect(html).toContain('compare-head-to-head')
       expect(html).toContain('Adilet Kenzhebay')
     }
+  })
+
+  it('renders PlayerCompareView directly without primaryPlayer, lists all participants in both dropdowns, and disables selecting the same player twice', () => {
+    const { tournament, participants } = buildSwissTestFixtures()
+    const roster = buildPublicSpectatorRoster(tournament, participants, [], [])
+    const sp = getTranslationsForLanguage('en').v3.spectator
+
+    const html = renderToStaticMarkup(
+      React.createElement(PlayerCompareView, {
+        allPlayers: roster.players,
+        rankingCriteria: roster.rankingCriteria,
+        accentHex: '#991b2e',
+        sp,
+        onSelectPrimary: () => {},
+      })
+    )
+
+    expect(html).toContain('compare-player1-select')
+    expect(html).toContain('compare-player2-select')
+
+    // Extract options inside each select element separately
+    const p1SelectMatch = html.match(/id="compare-player1-select"[^>]*>([\s\S]*?)<\/select>/)
+    const p2SelectMatch = html.match(/id="compare-player2-select"[^>]*>([\s\S]*?)<\/select>/)
+    expect(p1SelectMatch).toBeTruthy()
+    expect(p2SelectMatch).toBeTruthy()
+
+    const p1OptionsHtml = p1SelectMatch![1]
+    const p2OptionsHtml = p2SelectMatch![1]
+
+    for (const player of roster.players) {
+      expect(p1OptionsHtml).toContain(`value="${player.playerCode}"`)
+      expect(p1OptionsHtml).toContain(`#${player.rankLabel} ${player.fullName}`)
+      expect(p2OptionsHtml).toContain(`value="${player.playerCode}"`)
+      expect(p2OptionsHtml).toContain(`#${player.rankLabel} ${player.fullName}`)
+    }
+
+    // Default Player 1 is #1 and default Player 2 is #2; each is disabled in the other dropdown
+    const p1Default = roster.players[0]
+    const p2Default =
+      roster.players.find(
+        (p) => p.playerCode === (p1Default.positionExplanation?.above?.targetCode || p1Default.positionExplanation?.below?.targetCode)
+      ) || roster.players[1]
+    expect(p1Default.playerCode).not.toBe(p2Default.playerCode)
+
+    const p1OppOption = p1OptionsHtml.match(new RegExp(`<option[^>]*value="${p2Default.playerCode}"[^>]*>`))?.[0] || ''
+    const p2OwnOption = p2OptionsHtml.match(new RegExp(`<option[^>]*value="${p1Default.playerCode}"[^>]*>`))?.[0] || ''
+    expect(p1OppOption).toContain('disabled')
+    expect(p2OwnOption).toContain('disabled')
+    expect(html).toContain('compare-card-player1')
+    expect(html).toContain('compare-card-player2')
   })
 })
