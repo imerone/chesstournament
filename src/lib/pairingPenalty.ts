@@ -48,6 +48,7 @@ export interface PenaltyReason {
 // ============================================================================
 
 const PENALTY_THREE_STREAK = 10000
+const PENALTY_HARD_IMBALANCE = 5000
 const PENALTY_TWO_STREAK = 100
 const PENALTY_IMBALANCE = 10
 
@@ -89,11 +90,20 @@ export function calculateTeamPenalty(sides: Side[]): { penalty: number; reasons:
         }
     }
 
-    // Imbalance
+    // Imbalance (|H - A| > 2 violates FIDE color difference limit and must outweigh 2-streaks)
     const hCount = real.filter(s => s === 'H').length
     const aCount = real.filter(s => s === 'A').length
     const diff = Math.abs(hCount - aCount)
-    if (diff > 1) {
+    if (diff > 2) {
+        const severePenalty = (diff - 2) * PENALTY_HARD_IMBALANCE + (diff - 1) * PENALTY_IMBALANCE
+        penalty += severePenalty
+        reasons.push({
+            teamId: '',
+            type: 'imbalance',
+            penalty: severePenalty,
+            detail: `Hard H/A imbalance (|H-A| > 2): H=${hCount}, A=${aCount}, diff=${diff}`,
+        })
+    } else if (diff > 1) {
         const excess = diff - 1
         penalty += excess * PENALTY_IMBALANCE
         reasons.push({
@@ -153,7 +163,13 @@ export function calculateTotalPenalty(
  */
 export function buildSideHistories(
     teamIds: string[],
-    existingPairings: Array<{ homeTeamId: string; awayTeamId: string | null }[]>
+    existingPairings: Array<
+        Array<{
+            homeTeamId: string
+            awayTeamId: string | null
+            games?: Array<{ result?: string | null }>
+        }>
+    >
 ): Map<string, Side[]> {
     const histories = new Map<string, Side[]>()
     for (const id of teamIds) {
@@ -161,19 +177,29 @@ export function buildSideHistories(
     }
 
     for (const roundPairings of existingPairings) {
-        // Track which teams appeared in this round
-        const appeared = new Set<string>()
         for (const p of roundPairings) {
             if (p.awayTeamId === null) {
                 // BYE
                 histories.get(p.homeTeamId)?.push('B')
-                appeared.add(p.homeTeamId)
-            } else {
-                histories.get(p.homeTeamId)?.push('H')
-                histories.get(p.awayTeamId)?.push('A')
-                appeared.add(p.homeTeamId)
-                appeared.add(p.awayTeamId)
+                continue
             }
+
+            // When match games are provided, ignore unfinished/disputed/unplayed/forfeit-only matches
+            // so incomplete rounds and non-OTB forfeits do not contaminate color balance history.
+            if (p.games && p.games.length > 0) {
+                const hasUnresolved = p.games.some(
+                    g => g.result === null || g.result === undefined || g.result === 'DISPUTED'
+                )
+                const hasOtbGame = p.games.some(
+                    g => g.result === '1-0' || g.result === '0-1' || g.result === '0.5-0.5'
+                )
+                if (hasUnresolved || !hasOtbGame) {
+                    continue
+                }
+            }
+
+            histories.get(p.homeTeamId)?.push('H')
+            histories.get(p.awayTeamId)?.push('A')
         }
     }
 

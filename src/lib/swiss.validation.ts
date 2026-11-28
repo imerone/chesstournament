@@ -132,6 +132,11 @@ export function validateColorBalance(
         if (maxConsecutiveAway >= 3) {
             warnings.push(`Team ${teamName} had ${maxConsecutiveAway} consecutive away games`)
         }
+        const hTotal = score.colorHistory.filter(c => c === 'H').length
+        const aTotal = score.colorHistory.filter(c => c === 'A').length
+        if (Math.abs(hTotal - aTotal) > 2) {
+            warnings.push(`Team ${teamName} has color imbalance |H-A|=${Math.abs(hTotal - aTotal)} (${hTotal}H/${aTotal}A)`)
+        }
     }
 
     return {

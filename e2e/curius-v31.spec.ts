@@ -771,8 +771,26 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await expect(phonePage.getByTestId('spectator-player-profile')).toContainText('Malika Tursyn')
     await expect(phonePage.getByTestId('spectator-kpi-grid')).toBeVisible()
     await expect(phonePage.getByTestId('spectator-charts-section')).toBeVisible()
-    await expect(phonePage.getByTestId('why-this-position-card')).toBeVisible()
+    await expect(phonePage.getByTestId('why-this-position-card')).toHaveCount(0)
+    await expect(phonePage.getByTestId('buchholz-breakdown-card')).toBeVisible()
+    await expect(phonePage.getByTestId('buchholz-opponents-list')).toBeVisible()
+    await expect(phonePage.getByTestId('buchholz-formula-box')).toBeVisible()
+    await expect(phonePage.getByTestId('buchholz-standings-final')).toBeVisible()
     await expect(phonePage.getByTestId('spectator-history-table')).toBeVisible()
+
+    // Verify Buchholz card & page have zero horizontal overflow across 320px, 390px, and 430px viewports
+    const origViewport = phonePage.viewportSize()
+    for (const width of [320, 390, 430]) {
+      await phonePage.setViewportSize({ width, height: 844 })
+      const overflow = await phonePage.evaluate(() => ({
+        scroll: document.documentElement.scrollWidth,
+        client: document.documentElement.clientWidth,
+      }))
+      expect(overflow.scroll).toBeLessThanOrEqual(overflow.client + 1)
+    }
+    if (origViewport) {
+      await phonePage.setViewportSize(origViewport)
+    }
 
     // Expand round history accordion card
     const firstRoundToggle = phonePage.locator('[data-testid^="round-history-toggle-"]').first()

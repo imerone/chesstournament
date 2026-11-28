@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Lock, Unlock, ChevronDown, ChevronUp, CheckCircle, Clock } from 'lucide-react'
 import { motion, AnimatePresence } from 'framer-motion'
 import type { Match, Team, Player, GameResult } from '../../../../types'
+import { getBlackPoints, getWhitePoints, isResolvedResult } from '../../../../lib/standings'
 
 interface MatchCardProps {
     match: Match
@@ -74,14 +75,23 @@ export default function MatchCard({
     // ── Score ──────────────────────────────────────────────────────────────────
     let homeScore = 0, awayScore = 0
     match.games.forEach(game => {
+        if (!isResolvedResult(game.result)) return
         const wp = players.find(p => p.id === game.whitePlayerId)
-        if (game.result === '1-0') { if (wp?.teamId === match.homeTeamId) homeScore++; else awayScore++ }
-        else if (game.result === '0-1') { if (wp?.teamId === match.homeTeamId) awayScore++; else homeScore++ }
-        else if (game.result === '0.5-0.5') { homeScore += 0.5; awayScore += 0.5 }
+        const bp = players.find(p => p.id === game.blackPlayerId)
+        const isHomeWhite = wp ? wp.teamId === match.homeTeamId : bp ? bp.teamId !== match.homeTeamId : game.deskNumber % 2 === 1
+        const wPts = getWhitePoints(game.result)
+        const bPts = getBlackPoints(game.result)
+        if (isHomeWhite) {
+            homeScore += wPts
+            awayScore += bPts
+        } else {
+            homeScore += bPts
+            awayScore += wPts
+        }
     })
 
     const totalGames = match.games.length
-    const completedGames = match.games.filter(g => g.result !== null).length
+    const completedGames = match.games.filter(g => isResolvedResult(g.result)).length
     const allDone = totalGames > 0 && completedGames === totalGames
     const hasStarted = completedGames > 0
     const homeWins = allDone && homeScore > awayScore

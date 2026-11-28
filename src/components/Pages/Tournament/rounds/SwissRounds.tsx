@@ -53,10 +53,10 @@ export default function SwissRounds() {
     const currentRoundIndex = activeTournament.currentRoundIndex || 0
     void currentRoundIndex // kept for setCurrentRound calls
 
-    // Check if all previous round results are entered
+    // Check if all previous round results are resolved (non-null and not DISPUTED)
     const prevRound = rounds.length > 0 ? rounds[rounds.length - 1] : null
     const canGenerate = !prevRound || prevRound.matches.every(m =>
-        !m.awayTeamId || m.awayTeamId === '_pending' || m.games.every(g => g.result !== null)
+        !m.awayTeamId || m.awayTeamId === '_pending' || m.games.every(g => g.result !== null && g.result !== 'DISPUTED')
     )
     const isAtMax = rounds.length >= maxRounds
 

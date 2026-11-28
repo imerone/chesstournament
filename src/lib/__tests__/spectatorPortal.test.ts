@@ -3,9 +3,9 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { sanitizePublicTournamentPayload } from '../../../api/_lib/publicDb'
+import { BuchholzBreakdownCard } from '../../components/Spectator/BuchholzBreakdownCard'
 import { PlayerCharts } from '../../components/Spectator/PlayerCharts'
 import { PlayerCompareView } from '../../components/Spectator/PlayerCompareView'
-import { PositionExplanationCard } from '../../components/Spectator/PositionExplanationCard'
 import { RoundTimelineHistory } from '../../components/Spectator/RoundTimelineHistory'
 import { StandingsLeaderboardView } from '../../components/Spectator/StandingsLeaderboardView'
 import { getTranslationsForLanguage } from '../../i18n'
@@ -387,10 +387,8 @@ describe('Player Statistics Portal 2.0 (Search, Analytics Integrity, Tiebreak Ex
               accentHex: '#991b2e',
               sp,
             }),
-            React.createElement(PositionExplanationCard, {
+            React.createElement(BuchholzBreakdownCard, {
               player: malika,
-              allPlayers: roster.players,
-              rankingCriteria: roster.rankingCriteria,
               accentHex: '#991b2e',
               sp,
               onSelectPlayer: noop,
@@ -423,7 +421,8 @@ describe('Player Statistics Portal 2.0 (Search, Analytics Integrity, Tiebreak Ex
         )
       )
 
-      expect(html).toContain('why-this-position-card')
+      expect(html).not.toContain('why-this-position-card')
+      expect(html).toContain('buchholz-breakdown-card')
       expect(html).toContain('spectator-charts-section')
       expect(html).toContain('spectator-history-table')
       expect(html).toContain('spectator-standings-view')

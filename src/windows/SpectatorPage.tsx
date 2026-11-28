@@ -40,9 +40,9 @@ import {
   type PublicSpectatorRosterResult,
 } from '../lib/spectatorDisplay'
 import { AnimatedNumber } from '../components/Spectator/AnimatedNumber'
+import { BuchholzBreakdownCard } from '../components/Spectator/BuchholzBreakdownCard'
 import { PlayerCharts } from '../components/Spectator/PlayerCharts'
 import { PlayerCompareView } from '../components/Spectator/PlayerCompareView'
-import { PositionExplanationCard } from '../components/Spectator/PositionExplanationCard'
 import { RoundTimelineHistory } from '../components/Spectator/RoundTimelineHistory'
 import { StandingsLeaderboardView } from '../components/Spectator/StandingsLeaderboardView'
 import { formatCriterionValue } from '../components/Spectator/spectatorHelpers'
@@ -1123,11 +1123,9 @@ const SpectatorPage: React.FC = () => {
               sp={sp}
             />
 
-            {/* "Why This Position?" Tournament-Authentic Explanation */}
-            <PositionExplanationCard
+            {/* Transparent Authoritative Buchholz Calculation Breakdown */}
+            <BuchholzBreakdownCard
               player={selectedPlayer}
-              allPlayers={roster.players}
-              rankingCriteria={roster.rankingCriteria}
               accentHex={brand.accentHex}
               sp={sp}
               onSelectPlayer={handleSelectPlayer}

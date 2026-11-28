@@ -246,8 +246,17 @@ export function calculateTeamStandings(
       const awayStats = teamStats.get(match.awayTeamId)
 
       if (homeStats && awayStats && matchPlayed) {
+        const hasAnyDecisiveOrDraw = match.games.some(
+          g => g.result === '1-0' || g.result === '0-1' || g.result === '0.5-0.5' || g.result === '1-0F' || g.result === '0-1F' || g.result === 'BYE'
+        )
+        const isDoubleForfeitMatch = !hasAnyDecisiveOrDraw && match.games.some(g => g.result === '0-0F')
+
         // Track match-level wins/draws/losses
-        if (gamesA > gamesB) {
+        if (isDoubleForfeitMatch) {
+          // 0-0 double forfeit awards 0 points (loss) to both sides
+          homeStats.matchLosses++
+          awayStats.matchLosses++
+        } else if (gamesA > gamesB) {
           homeStats.matchWins++
           awayStats.matchLosses++
         } else if (gamesB > gamesA) {
@@ -260,13 +269,15 @@ export function calculateTeamStandings(
 
         if (rankingMode === 'points') {
           // Ranking Mode: Match Points (Win=1, Draw=0.5, Loss=0)
-          if (gamesA > gamesB) {
-            homeStats.points += 1.0
-          } else if (gamesB > gamesA) {
-            awayStats.points += 1.0
-          } else {
-            homeStats.points += 0.5
-            awayStats.points += 0.5
+          if (!isDoubleForfeitMatch) {
+            if (gamesA > gamesB) {
+              homeStats.points += 1.0
+            } else if (gamesB > gamesA) {
+              awayStats.points += 1.0
+            } else {
+              homeStats.points += 0.5
+              awayStats.points += 0.5
+            }
           }
         } else {
           // Ranking Mode: Game Points (Sum of board points)
@@ -627,7 +638,7 @@ export function calculateSwissTeamStandings(
 
   // Sort using Swiss tiebreaker comparison
   standings.sort((a, b) =>
-    compareTiebreaks(a.teamId, b.teamId, tiebreaks, tiebreakOrder, tournamentForCalc)
+    compareTiebreaks(a.teamId, b.teamId, tiebreaks, tiebreakOrder, tournamentForCalc, players)
   )
 
   // Assign ranks

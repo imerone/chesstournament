@@ -2,7 +2,8 @@ import { resolveBrandingTemplate } from './branding'
 import { calculateIndividualTournamentStandings } from './individualStandings'
 import { PRESIDENTS_CUP_TIEBREAK_ORDER } from './presets'
 import { deriveDeterministicPublicCode, normalizePublicCode } from './publicIds'
-import { calculateIndividualStandings } from './standings'
+import { calculateIndividualStandings, calculateSwissTeamStandings } from './standings'
+import { calculateTeamBuchholzDetails } from './swissTiebreaks'
 import type {
   BrandingTemplate,
   GameResult,
@@ -81,6 +82,48 @@ export interface PublicRoundProgressPoint {
   rankLabel: string
 }
 
+export interface PublicBuchholzOpponentEntry {
+  roundNumber: number
+  opponentCode: string | null
+  opponentName: string
+  result: string | null
+  opponentFinalPoints: number
+  buchholzContribution: number
+  droppedInCut1: boolean
+  isBye: boolean
+  isUnplayed: boolean
+  isForfeit: boolean
+  isVirtualAdjustment: boolean
+}
+
+export interface PublicBuchholzEqualPointPeer {
+  code: string
+  name: string
+  rankLabel: string
+  points: number
+  buchholzCut1: number
+  buchholz: number
+  finalBuchholzUsed: number
+}
+
+export interface PublicBuchholzBreakdown {
+  scope: 'individual' | 'team'
+  subjectName: string
+  subjectRankLabel: string
+  subjectPoints: number
+  unplayedMode: 'fide_virtual' | 'actual_points'
+  primaryBuchholzCriterion: 'buchholz_cut1' | 'buchholz' | 'median_buchholz'
+  finalBuchholzUsed: number
+  totalBuchholz: number
+  buchholzCut1: number
+  medianBuchholz?: number
+  droppedContribution: number
+  droppedOpponentName: string | null
+  droppedRoundNumber: number | null
+  entries: PublicBuchholzOpponentEntry[]
+  equalPointPeers: PublicBuchholzEqualPointPeer[]
+}
+
 export interface PublicPlayerProfile {
   playerCode: string
   fullName: string
@@ -127,6 +170,7 @@ export interface PublicPlayerProfile {
   roundsHistory: PublicPlayerRoundHistory[]
   roundProgression: PublicRoundProgressPoint[]
   positionExplanation: PublicPositionExplanation
+  buchholzBreakdown?: PublicBuchholzBreakdown
 }
 
 export interface PublicSpectatorRosterResult {
@@ -382,6 +426,16 @@ export function buildPublicSpectatorRoster(
   const winPts = tournament.swiss?.points?.win ?? 1
   const drawPts = tournament.swiss?.points?.draw ?? 0.5
   const byePts = tournament.swiss?.byeHandling?.points ?? winPts
+  const unplayedMode: 'fide_virtual' | 'actual_points' = tournament.swiss?.unplayedBuchholzMode || 'fide_virtual'
+
+  const resolvePrimaryBuchholz = (
+    order: SwissTiebreak[] | undefined
+  ): 'buchholz_cut1' | 'buchholz' | 'median_buchholz' => {
+    for (const tb of order || []) {
+      if (tb === 'buchholz_cut1' || tb === 'buchholz' || tb === 'median_buchholz') return tb
+    }
+    return tournament.tournamentType === 'team' ? 'buchholz' : 'buchholz_cut1'
+  }
 
   if (isIndividual) {
     const pIds = new Set(tournament.participantIds || [])
@@ -390,6 +444,11 @@ export function buildPublicSpectatorRoster(
     const pMap = new Map(scoped.map((p) => [p.id, p]))
     const standings = calculateIndividualTournamentStandings(tournament, scoped, 'all')
     const stMap = new Map(standings.map((s) => [s.participantId, s]))
+    const primaryBhCrit = resolvePrimaryBuchholz(tournament.swiss?.tiebreakOrder || [...PRESIDENTS_CUP_TIEBREAK_ORDER])
+    const supportsBuchholz =
+      tournament.format === 'swiss' ||
+      rankingCriteria.includes('buchholz_cut1') ||
+      rankingCriteria.includes('buchholz')
 
     // Compute starting seed among rated participants when ratings exist
     const ratedOrder = [...scoped]
@@ -525,6 +584,56 @@ export function buildPublicSpectatorRoster(
       const otbTotal = whiteGames + blackGames
       const totalPts = st?.points ?? 0
 
+      let buchholzBreakdown: PublicBuchholzBreakdown | undefined
+      if (supportsBuchholz && st) {
+        const finalUsed = primaryBhCrit === 'buchholz' ? st.buchholz : st.buchholzCut1
+        const entries: PublicBuchholzOpponentEntry[] = st.tiebreakBreakdown.map((d) => ({
+          roundNumber: d.roundNumber,
+          opponentCode: d.opponentId ? pCodeMap.get(d.opponentId) || null : null,
+          opponentName: d.opponentName,
+          result: d.result,
+          opponentFinalPoints: d.opponentRawScore,
+          buchholzContribution: d.opponentBuchholzScore,
+          droppedInCut1: Boolean(d.droppedInCut1),
+          isBye: d.color === 'BYE' && d.result !== 'UNPLAYED',
+          isUnplayed: d.result === 'UNPLAYED',
+          isForfeit: d.isForfeit,
+          isVirtualAdjustment:
+            unplayedMode === 'fide_virtual' &&
+            (d.isUnplayedOrBye || d.isForfeit || Math.abs(d.opponentBuchholzScore - d.opponentRawScore) > 1e-6),
+        }))
+
+        const droppedItem = entries.find((e) => e.droppedInCut1)
+        const equalPointPeers: PublicBuchholzEqualPointPeer[] = standings
+          .filter((other) => Math.abs(other.points - st.points) < 1e-6)
+          .map((other) => ({
+            code: pCodeMap.get(other.participantId) || '',
+            name: other.fullName,
+            rankLabel: other.tiedRankLabel,
+            points: other.points,
+            buchholzCut1: other.buchholzCut1,
+            buchholz: other.buchholz,
+            finalBuchholzUsed: primaryBhCrit === 'buchholz' ? other.buchholz : other.buchholzCut1,
+          }))
+
+        buchholzBreakdown = {
+          scope: 'individual',
+          subjectName: p.fullName,
+          subjectRankLabel: st.tiedRankLabel,
+          subjectPoints: st.points,
+          unplayedMode,
+          primaryBuchholzCriterion: primaryBhCrit,
+          finalBuchholzUsed: finalUsed,
+          totalBuchholz: st.buchholz,
+          buchholzCut1: st.buchholzCut1,
+          droppedContribution: droppedItem?.buchholzContribution ?? 0,
+          droppedOpponentName: droppedItem?.opponentName ?? null,
+          droppedRoundNumber: droppedItem?.roundNumber ?? null,
+          entries,
+          equalPointPeers,
+        }
+      }
+
       return {
         playerCode: pCodeMap.get(p.id)!,
         fullName: p.fullName,
@@ -571,6 +680,7 @@ export function buildPublicSpectatorRoster(
           above: null,
           below: null,
         },
+        buchholzBreakdown,
       }
     })
 
@@ -586,6 +696,23 @@ export function buildPublicSpectatorRoster(
   const scopedPlayers = players.filter((pl) => teamIds.has(pl.teamId))
   const plCodeMap = new Map(scopedPlayers.map((pl) => [pl.id, codeFor(pl)]))
   const plMap = new Map(players.map((pl) => [pl.id, pl]))
+
+  const isTeamSwiss = tournament.format === 'swiss'
+  const teamSwissStandings = isTeamSwiss
+    ? calculateSwissTeamStandings(tournament, scopedTeams, scopedPlayers, 'all')
+    : []
+  const teamSwissMap = new Map(teamSwissStandings.map((row) => [row.teamId, row]))
+  const teamBuchholzMap = isTeamSwiss
+    ? calculateTeamBuchholzDetails(tournament, scopedTeams, scopedPlayers)
+    : null
+  const primaryTeamBhCrit = resolvePrimaryBuchholz(
+    tournament.swiss?.tiebreakOrder || ['buchholz', 'sonneborn_berger', 'wins']
+  )
+  const getTeamBhUsed = (row: { buchholz?: number; buchholzCut1?: number; medianBuchholz?: number }) => {
+    if (primaryTeamBhCrit === 'buchholz_cut1') return row.buchholzCut1 ?? 0
+    if (primaryTeamBhCrit === 'median_buchholz') return row.medianBuchholz ?? 0
+    return row.buchholz ?? 0
+  }
 
   const teamStandings = calculateIndividualStandings(
     scopedTeams,
@@ -738,6 +865,53 @@ export function buildPublicSpectatorRoster(
     const playedCount = st?.played ?? 0
     const winsCount = st?.won ?? 0
 
+    const teamSt = teamSwissMap.get(pl.teamId)
+    const teamBh = teamBuchholzMap?.get(pl.teamId)
+    let teamBuchholzBreakdown: PublicBuchholzBreakdown | undefined
+    if (isTeamSwiss && teamSt && teamBh) {
+      const equalPointPeers: PublicBuchholzEqualPointPeer[] = teamSwissStandings
+        .filter((other) => Math.abs(other.points - teamSt.points) < 1e-6)
+        .map((other) => ({
+          code: other.teamCode,
+          name: other.teamName,
+          rankLabel: String(other.rank),
+          points: other.points,
+          buchholzCut1: other.buchholzCut1 ?? 0,
+          buchholz: other.buchholz ?? 0,
+          finalBuchholzUsed: getTeamBhUsed(other),
+        }))
+
+      teamBuchholzBreakdown = {
+        scope: 'team',
+        subjectName: team?.name || teamSt.teamName,
+        subjectRankLabel: String(teamSt.rank),
+        subjectPoints: teamSt.points,
+        unplayedMode: teamBh.unplayedMode,
+        primaryBuchholzCriterion: primaryTeamBhCrit,
+        finalBuchholzUsed: getTeamBhUsed(teamSt),
+        totalBuchholz: teamBh.buchholz,
+        buchholzCut1: teamBh.buchholzCut1,
+        medianBuchholz: teamBh.medianBuchholz,
+        droppedContribution: teamBh.droppedContribution,
+        droppedOpponentName: teamBh.droppedOpponentName,
+        droppedRoundNumber: teamBh.droppedRoundNumber,
+        entries: teamBh.entries.map((e) => ({
+          roundNumber: e.roundNumber,
+          opponentCode: e.opponentCode || null,
+          opponentName: e.opponentName,
+          result: e.matchScoreText,
+          opponentFinalPoints: e.opponentFinalPoints,
+          buchholzContribution: e.buchholzContribution,
+          droppedInCut1: e.droppedInCut1,
+          isBye: e.isBye,
+          isUnplayed: e.isUnplayed,
+          isForfeit: e.isForfeit,
+          isVirtualAdjustment: e.isVirtualAdjustment,
+        })),
+        equalPointPeers,
+      }
+    }
+
     return {
       playerCode: plCodeMap.get(pl.id)!,
       fullName: pl.name,
@@ -762,8 +936,8 @@ export function buildPublicSpectatorRoster(
       byes: 0,
       unplayed,
       winPct: playedCount > 0 ? Math.round((winsCount / playedCount) * 100) : 0,
-      buchholzCut1: 0,
-      buchholz: 0,
+      buchholzCut1: teamBh?.buchholzCut1 ?? 0,
+      buchholz: teamBh?.buchholz ?? 0,
       directEncounterScore: null,
       directEncounterApplied: false,
       drawingOfLotsRank: null,
@@ -788,6 +962,7 @@ export function buildPublicSpectatorRoster(
         above: null,
         below: null,
       },
+      buchholzBreakdown: teamBuchholzBreakdown,
     }
   })
 

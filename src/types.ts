@@ -306,6 +306,7 @@ export interface Tournament {
   colorMode: 'alternating' | 'fixed'
   language?: 'en' | 'kz' | 'ru'
   teamIds: string[]
+  withdrawnTeamIds?: string[] // Teams withdrawn mid-tournament (excluded from future pairings, history preserved)
   participantIds?: string[] // Used by individual tournaments (or roster tracking)
   rounds: Round[]
   currentRoundIndex: number
@@ -362,6 +363,8 @@ export interface Team {
   name: string
   code: string
   rating?: number
+  withdrawn?: boolean
+  withdrawnRound?: number
   createdAt: string
 }
 
