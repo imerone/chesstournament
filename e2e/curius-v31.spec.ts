@@ -678,8 +678,10 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
 
     await phonePage.goto(decodedQr!.data)
     await expect(phonePage.getByTestId('spectator-page')).toBeVisible()
-    await expect(phonePage.getByTestId('spectator-player-profile')).toBeVisible()
-    await expect(phonePage.getByTestId('spectator-history-table')).toBeVisible()
+    // Portal 2.0 landing view shows search hero + Top 3 podium instead of full table
+    await expect(phonePage.getByTestId('spectator-landing-hero')).toBeVisible()
+    await expect(phonePage.getByTestId('spectator-top3-podium')).toBeVisible()
+    await expect(phonePage.getByTestId('spectator-player-profile')).not.toBeVisible()
 
     // Verify public API returns sanitized JSON without internal UUIDs or PII
     const apiRes = await phoneContext.request.get(`${new URL(decodedQr!.data).origin}/api/public/t/${tCode}`)
@@ -693,28 +695,49 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     expect(phoneText).not.toContain('SID-SECRET')
     expect(phoneText).toContain('QR & Spectator Swiss Audit')
 
-    // Survives page refresh on phone cleanly
+    // Survives page refresh cleanly on landing view (/s/:code)
     await phonePage.reload()
-    await expect(phonePage.getByTestId('spectator-player-profile')).toBeVisible()
+    await expect(phonePage.getByTestId('spectator-landing-hero')).toBeVisible()
     await expect(phonePage.locator('body')).toContainText('QR & Spectator Swiss Audit')
 
-    // Search player by name, open direct Player QR (/s/CODE/p/PLAYER_CODE), and test direct route
-    await phonePage.getByTestId('spectator-search-input').fill('Malika Tursyn')
+    // Partial & reversed-order search -> open dedicated Player Profile (/s/:code/p/:playerCode)
+    await phonePage.getByTestId('spectator-search-input').fill('Tursyn Malika')
     const malikaBtn = phonePage.locator('[data-testid^="spectator-player-btn-"]').first()
     const malikaTestId = await malikaBtn.getAttribute('data-testid')
     const malikaCode = malikaTestId!.replace('spectator-player-btn-', '')
     expect(malikaCode).toMatch(/^[A-Z0-9]{6}$/)
     await malikaBtn.click()
     await expect(phonePage.getByTestId('spectator-player-profile')).toContainText('Malika Tursyn')
+    await expect(phonePage.getByTestId('spectator-kpi-grid')).toBeVisible()
+    await expect(phonePage.getByTestId('spectator-charts-section')).toBeVisible()
+    await expect(phonePage.getByTestId('why-this-position-card')).toBeVisible()
+    await expect(phonePage.getByTestId('spectator-history-table')).toBeVisible()
+
+    // Expand round history accordion card
+    const firstRoundToggle = phonePage.locator('[data-testid^="round-history-toggle-"]').first()
+    await firstRoundToggle.click()
+    await expect(phonePage.locator('[data-testid^="round-history-details-"].open').first()).toBeVisible()
+
+    // Switch to Standings ("Find my position") and Compare (Head-to-Head) views
+    await phonePage.getByTestId('spectator-tab-standings').click()
+    await expect(phonePage.getByTestId('spectator-standings-view')).toBeVisible()
+    await expect(phonePage.getByTestId('find-my-position-btn')).toBeVisible()
+    await phonePage.getByTestId('spectator-tab-compare').click()
+    await expect(phonePage.getByTestId('spectator-compare-view')).toBeVisible()
+    await expect(phonePage.getByTestId('compare-head-to-head')).toBeVisible()
+    await phonePage.getByTestId('spectator-tab-profile').click()
+
+    // Direct Player QR toggle
     await phonePage.getByTestId('player-qr-toggle-btn').click()
     await expect(phonePage.getByTestId('player-direct-qr-panel')).toBeVisible()
     await expect(phonePage.getByTestId('player-qr-short-url')).toContainText(`/s/${tCode}/p/${malikaCode}`)
 
+    // Direct incognito route access (/s/CODE/p/PLAYER_CODE)
     const lanOrigin = new URL(decodedQr!.data).origin
     await phonePage.goto(`${lanOrigin}/s/${encodeURIComponent(tCode)}/p/${encodeURIComponent(malikaCode)}`)
     await expect(phonePage.getByTestId('spectator-player-profile')).toContainText('Malika Tursyn')
 
-    // Language switch & viewport overflow verification on phone & desktop
+    // Language switch & viewport overflow verification on narrow mobile (320px, 390px, 430px) & desktop
     await phonePage.getByRole('button', { name: 'RU', exact: true }).click()
     await expect(phonePage.locator('body')).toContainText('Публичная статистика игроков')
     await phonePage.getByRole('button', { name: 'KZ', exact: true }).click()
@@ -722,7 +745,9 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await phonePage.getByRole('button', { name: 'EN', exact: true }).click()
 
     for (const vp of [
+      { width: 320, height: 568 },
       { width: 390, height: 844 },
+      { width: 430, height: 932 },
       { width: 1280, height: 800 },
     ]) {
       await phonePage.setViewportSize(vp)
