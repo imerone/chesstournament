@@ -15,6 +15,8 @@ import {
 } from '../spectatorDisplay'
 import { ensureWorkspacePublicCodes, isValidPublicCode } from '../publicIds'
 import {
+  buildSupabaseHeaders,
+  classifySupabaseKey,
   getDbProviderStatus,
   getPublicTournamentFromDb,
   probePublicDbConnection,
@@ -301,6 +303,7 @@ describe('QR Code Production Scannability (Short URLs + Public Codes + Shared DB
       'UPSTASH_REDIS_REST_URL',
       'UPSTASH_REDIS_REST_TOKEN',
       'SUPABASE_URL',
+      'SUPABASE_SECRET_KEY',
       'SUPABASE_SERVICE_ROLE_KEY',
       'POSTGRES_URL',
       'DATABASE_URL',
@@ -622,6 +625,87 @@ describe('QR Code Production Scannability (Short URLs + Public Codes + Shared DB
       expect(saveFail.ok).toBe(false)
       expect(saveFail.error).toContain('ENOTFOUND')
       expect(saveFail.error).not.toContain('sb_secret_QuotedTestKey999')
+    })
+
+    it('authenticates sb_secret_ keys strictly via apikey (never as JWT), supports SUPABASE_SECRET_KEY, and identifies gateway vs PostgREST 401 sources cleanly', async () => {
+      // 1) Direct header formatting check for new sb_secret_ vs legacy JWT keys
+      expect(classifySupabaseKey('sb_secret_AbCdEf123456')).toBe('sb_secret')
+      expect(classifySupabaseKey('sb_publishable_Public123')).toBe('sb_publishable')
+      expect(classifySupabaseKey('eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig123')).toBe('jwt')
+
+      const secretHeaders = buildSupabaseHeaders('sb_secret_AbCdEf123456', { Accept: 'application/json' })
+      expect(secretHeaders.apikey).toBe('sb_secret_AbCdEf123456')
+      expect(secretHeaders['User-Agent']).toBe('curius-server/3.0')
+      expect(secretHeaders.Authorization).toBeUndefined()
+
+      const jwtKey = 'eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig123'
+      const jwtHeaders = buildSupabaseHeaders(jwtKey, { Accept: 'application/json' })
+      expect(jwtHeaders.apikey).toBe(jwtKey)
+      expect(jwtHeaders.Authorization).toBe(`Bearer ${jwtKey}`)
+      expect(jwtHeaders['User-Agent']).toBe('curius-server/3.0')
+
+      // 2) SUPABASE_SECRET_KEY normalization strips accidental Bearer prefix, quotes & newlines
+      clearDbEnv()
+      process.env.VERCEL = '1'
+      process.env.SUPABASE_URL = 'https://authproj.supabase.co'
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'stale-legacy-value'
+      process.env.SUPABASE_SECRET_KEY = ' "Bearer sb_secret_CleanSecretKey789\n" '
+
+      const fetchMock = vi.fn()
+      vi.stubGlobal('fetch', fetchMock)
+
+      // Gateway 401 JSON ("Invalid API key")
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: 'Invalid API key sb_secret_CleanSecretKey789' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json', 'x-sb-error-code': 'invalid_api_key' },
+        })
+      )
+      const gw401 = await probePublicDbConnection()
+      expect(gw401.reachable).toBe(false)
+      expect(gw401.diagnostics?.keyEnvSource).toBe('SUPABASE_SECRET_KEY')
+      expect(gw401.diagnostics?.keyFormat).toBe('sb_secret')
+      expect(gw401.diagnostics?.hadBearerPrefix).toBe(true)
+      expect(gw401.diagnostics?.hadWhitespaceOrQuotes).toBe(true)
+      expect(gw401.diagnostics?.authHeadersSent).toEqual(['apikey'])
+      expect(gw401.diagnostics?.authSource).toBe('supabase-gateway')
+      expect(gw401.diagnostics?.upstreamCode).toBe('invalid_api_key')
+      expect(gw401.error).toContain('supabase-gateway')
+      expect(gw401.error).not.toContain('sb_secret_CleanSecretKey789')
+      expect(gw401.diagnostics?.upstreamMessage).not.toContain('sb_secret_CleanSecretKey789')
+
+      const sentReqHeaders = (fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>
+      expect(sentReqHeaders.apikey).toBe('sb_secret_CleanSecretKey789')
+      expect(sentReqHeaders.Authorization).toBeUndefined()
+
+      // Gateway empty-body 401 (browser User-Agent block signature)
+      fetchMock.mockResolvedValueOnce(new Response('', { status: 401 }))
+      const empty401 = await probePublicDbConnection()
+      expect(empty401.diagnostics?.authSource).toBe('supabase-gateway')
+      expect(empty401.diagnostics?.bodyLength).toBe(0)
+      expect(empty401.error).toContain('empty response body')
+
+      // PostgREST 401 with PGRST301 + WWW-Authenticate
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ code: 'PGRST301', message: 'JWSError (Invalid number of parts: Expected 3 parts; got 1)' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json', 'WWW-Authenticate': 'Bearer error="invalid_token"' },
+        })
+      )
+      const pg401 = await probePublicDbConnection()
+      expect(pg401.diagnostics?.authSource).toBe('postgrest')
+      expect(pg401.diagnostics?.upstreamCode).toBe('PGRST301')
+      expect(pg401.diagnostics?.wwwAuthenticate).toContain('invalid_token')
+      expect(pg401.error).toContain('postgrest')
+      expect(pg401.error).toContain('PGRST301')
+
+      // 3) Accidental sb_publishable_ key fails cleanly before hitting Supabase
+      process.env.SUPABASE_SECRET_KEY = 'sb_publishable_NotASecretKey'
+      const pubErr = await probePublicDbConnection()
+      expect(pubErr.reachable).toBe(false)
+      expect(pubErr.diagnostics?.keyFormat).toBe('sb_publishable')
+      expect(pubErr.error).toContain('publishable key')
+      expect(pubErr.error).not.toContain('NotASecretKey')
     })
   })
 })

@@ -48,16 +48,66 @@ function getRedisEnv(): { url: string; token: string } | null {
   return null
 }
 
+export type SupabaseKeyFormat = 'sb_secret' | 'sb_publishable' | 'jwt' | 'unknown'
+export type SupabaseAuthSource = 'supabase-gateway' | 'postgrest' | 'unknown'
+
+export interface SupabaseEnvConfig {
+  url: string
+  key: string
+  rawKey: string
+  keyEnvSource: 'SUPABASE_SECRET_KEY' | 'SUPABASE_SERVICE_ROLE_KEY'
+  keyFormat: SupabaseKeyFormat
+  hadBearerPrefix: boolean
+  hadWhitespaceOrQuotes: boolean
+}
+
 function stripWrappingQuotes(val: string): string {
   return val.trim().replace(/^['"]+|['"]+$/g, '').trim()
 }
 
-function getSupabaseEnv(): { url: string; key: string } | null {
+function normalizeSupabaseKey(raw: string): {
+  key: string
+  hadBearerPrefix: boolean
+  hadWhitespaceOrQuotes: boolean
+} {
+  const unwrapped = stripWrappingQuotes(raw)
+  const hadBearerPrefix = /^Bearer\s+/i.test(unwrapped)
+  const cleaned = unwrapped.replace(/^Bearer\s+/i, '').replace(/[\r\n\s]+/g, '')
+  return {
+    key: cleaned,
+    hadBearerPrefix,
+    hadWhitespaceOrQuotes: cleaned !== raw,
+  }
+}
+
+export function classifySupabaseKey(key: string): SupabaseKeyFormat {
+  if (key.startsWith('sb_secret_')) return 'sb_secret'
+  if (key.startsWith('sb_publishable_')) return 'sb_publishable'
+  if (isJwtToken(key)) return 'jwt'
+  return 'unknown'
+}
+
+function getSupabaseEnv(): SupabaseEnvConfig | null {
   const url = stripWrappingQuotes(process.env.SUPABASE_URL || '')
     .replace(/\/rest\/v1\/?$/i, '')
     .replace(/\/+$/, '')
-  const key = stripWrappingQuotes(process.env.SUPABASE_SERVICE_ROLE_KEY || '')
-  if (url && key) return { url, key }
+  const secretRaw = process.env.SUPABASE_SECRET_KEY || ''
+  const legacyRaw = process.env.SUPABASE_SERVICE_ROLE_KEY || ''
+  const useSecretVar = secretRaw.trim().length > 0
+  const rawKey = useSecretVar ? secretRaw : legacyRaw
+  const keyEnvSource = useSecretVar ? 'SUPABASE_SECRET_KEY' : 'SUPABASE_SERVICE_ROLE_KEY'
+  const norm = normalizeSupabaseKey(rawKey)
+  if (url && norm.key) {
+    return {
+      url,
+      key: norm.key,
+      rawKey,
+      keyEnvSource,
+      keyFormat: classifySupabaseKey(norm.key),
+      hadBearerPrefix: norm.hadBearerPrefix,
+      hadWhitespaceOrQuotes: norm.hadWhitespaceOrQuotes,
+    }
+  }
   return null
 }
 
@@ -198,11 +248,13 @@ function isJwtToken(key: string): boolean {
 /**
  * Builds Supabase PostgREST headers supporting BOTH legacy service_role JWTs (`eyJ...`)
  * and modern opaque Supabase secret keys (`sb_secret_...`).
- * Modern `sb_secret_...` keys fail with HTTP 401 if placed in `Authorization: Bearer`.
+ * Per Supabase API key documentation, `sb_secret_` keys are not JWTs: they are sent strictly
+ * in the `apikey` header (never in `Authorization: Bearer`) alongside a non-browser User-Agent.
  */
-function buildSupabaseHeaders(key: string, extra: Record<string, string> = {}): Record<string, string> {
+export function buildSupabaseHeaders(key: string, extra: Record<string, string> = {}): Record<string, string> {
   const headers: Record<string, string> = {
     apikey: key,
+    'User-Agent': 'curius-server/3.0',
     ...extra,
   }
   if (isJwtToken(key)) {
@@ -241,33 +293,66 @@ function redactSecretText(raw: string, secrets: string[] = []): string {
   out = out
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
     .replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9._-]*/g, '[redacted-jwt]')
-    .replace(/sb_(?:secret|publishable)_[A-Za-z0-9._-]+/gi, '[redacted-sb-key]')
+    .replace(/sb_(?:secret|publishable|temp)_[A-Za-z0-9._-]+/gi, '[redacted-sb-key]')
     .replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, '[redacted-dsn]')
     .replace(/https?:\/\/(?:[a-z0-9-]+\.)+supabase\.co\b/gi, '[supabase-host]')
     .replace(/\b(?:[a-z0-9-]+\.)+supabase\.co\b/gi, '[supabase-host]')
+    .replace(/[\r\n]+/g, ' ')
     .trim()
   return out.length > 240 ? `${out.slice(0, 237)}...` : out
 }
 
-async function formatSupabaseHttpError(res: Response, secrets: string[]): Promise<string> {
+interface ParsedSupabaseHttpError {
+  authSource: SupabaseAuthSource
+  upstreamCode?: string
+  upstreamMessage: string
+  wwwAuthenticate?: string
+  bodyLength: number
+  formatted: string
+}
+
+async function inspectSupabaseHttpError(res: Response, secrets: string[]): Promise<ParsedSupabaseHttpError> {
   let code = ''
   let message = ''
   let hint = ''
+  let rawBody = ''
   try {
-    const bodyText = await res.text()
-    if (bodyText) {
+    rawBody = await res.text()
+    if (rawBody) {
       try {
-        const parsed = JSON.parse(bodyText) as { code?: string; message?: string; hint?: string }
+        const parsed = JSON.parse(rawBody) as {
+          code?: unknown
+          message?: unknown
+          hint?: unknown
+          msg?: unknown
+          error?: unknown
+          error_description?: unknown
+        }
         code = typeof parsed.code === 'string' ? parsed.code : ''
-        message = typeof parsed.message === 'string' ? parsed.message : ''
+        message =
+          typeof parsed.message === 'string'
+            ? parsed.message
+            : typeof parsed.msg === 'string'
+              ? parsed.msg
+              : typeof parsed.error_description === 'string'
+                ? parsed.error_description
+                : typeof parsed.error === 'string'
+                  ? parsed.error
+                  : ''
         hint = typeof parsed.hint === 'string' ? parsed.hint : ''
       } catch {
-        message = bodyText
+        message = rawBody
       }
     }
   } catch {
     // Ignore unreadable response body
   }
+
+  const wwwAuthRaw = res.headers?.get('www-authenticate') || ''
+  const sbErrorHeader = res.headers?.get('x-sb-error-code') || ''
+  const safeWwwAuth = wwwAuthRaw ? redactSecretText(wwwAuthRaw, secrets) : undefined
+  const safeMsg = redactSecretText([message, hint ? `(${hint})` : ''].filter(Boolean).join(' '), secrets)
+  const upstreamCode = redactSecretText(code || sbErrorHeader, secrets) || undefined
 
   if (
     code === '42P01' ||
@@ -275,23 +360,69 @@ async function formatSupabaseHttpError(res: Response, secrets: string[]): Promis
     /relation\s+.*curius_public_tournaments.*\s+does not exist/i.test(message) ||
     /Could not find the table\s+.*curius_public_tournaments/i.test(message)
   ) {
-    return `Supabase schema error (HTTP ${res.status}): Table public.curius_public_tournaments does not exist. Run the Supabase SQL migration.`
+    return {
+      authSource: 'postgrest',
+      upstreamCode,
+      upstreamMessage: safeMsg,
+      wwwAuthenticate: safeWwwAuth,
+      bodyLength: rawBody.length,
+      formatted: `Supabase schema error (HTTP ${res.status}): Table public.curius_public_tournaments does not exist. Run the Supabase SQL migration.`,
+    }
   }
 
+  // Classify whether 401/403 originated at Supabase API Gateway vs PostgREST
+  const isPostgrest =
+    /^PGRST/i.test(code) ||
+    code === '42501' ||
+    /JWSError|PostgREST|permission denied|No suitable key|role\s+"/i.test(`${message} ${wwwAuthRaw}`)
+  const isGateway =
+    Boolean(sbErrorHeader) ||
+    /Invalid API key|No API key found|Forbidden use of secret API key|API key/i.test(message) ||
+    (!isPostgrest && rawBody.trim().length === 0)
+  const authSource: SupabaseAuthSource = isPostgrest ? 'postgrest' : isGateway ? 'supabase-gateway' : 'unknown'
+
   if (res.status === 401 || res.status === 403) {
-    return `Supabase authentication error (HTTP ${res.status}): Check SUPABASE_SERVICE_ROLE_KEY or table RLS policies.`
+    const detailText =
+      safeMsg ||
+      (rawBody.trim().length === 0
+        ? 'empty response body (gateway rejected API key or User-Agent context)'
+        : `HTTP ${res.status}`)
+    const parts = [
+      `Supabase ${authSource} auth error (HTTP ${res.status})`,
+      upstreamCode ? `[${upstreamCode}]` : '',
+      `: ${detailText}`,
+      safeWwwAuth ? ` | www-authenticate: ${safeWwwAuth}` : '',
+    ]
+    return {
+      authSource,
+      upstreamCode,
+      upstreamMessage: detailText,
+      wwwAuthenticate: safeWwwAuth,
+      bodyLength: rawBody.length,
+      formatted: redactSecretText(parts.filter(Boolean).join(''), secrets),
+    }
   }
 
   const parts = [
     `Supabase error HTTP ${res.status}`,
-    code ? `[${code}]` : '',
-    message || '',
-    hint ? `(${hint})` : '',
+    upstreamCode ? `[${upstreamCode}]` : '',
+    safeMsg,
   ]
     .filter(Boolean)
     .join(' ')
 
-  return redactSecretText(parts, secrets)
+  return {
+    authSource,
+    upstreamCode,
+    upstreamMessage: safeMsg,
+    wwwAuthenticate: safeWwwAuth,
+    bodyLength: rawBody.length,
+    formatted: redactSecretText(parts, secrets),
+  }
+}
+
+async function formatSupabaseHttpError(res: Response, secrets: string[]): Promise<string> {
+  return (await inspectSupabaseHttpError(res, secrets)).formatted
 }
 
 function wrapSanitizedEntry(updatedAtRaw: unknown, payloadRaw: unknown): PublicDbEntry | null {
@@ -435,10 +566,20 @@ export async function savePublicTournamentToDb(
   }
 
   if (status.provider === 'supabase') {
-    const { url, key } = getSupabaseEnv()!
+    const sbEnv = getSupabaseEnv()!
+    const { url, key, rawKey, keyFormat } = sbEnv
     const urlCheck = validateSupabaseApiUrl(url)
     if (!urlCheck.ok) {
       return { ok: false, provider: status.provider, upstreamError: true, error: urlCheck.error }
+    }
+    if (keyFormat === 'sb_publishable') {
+      return {
+        ok: false,
+        provider: status.provider,
+        upstreamError: true,
+        error:
+          'Configured Supabase key is a publishable key (sb_publishable_...), which cannot bypass RLS. Set SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY to your sb_secret_... secret key.',
+      }
     }
     try {
       const res = await fetch(`${url}/rest/v1/curius_public_tournaments?on_conflict=public_code`, {
@@ -458,7 +599,7 @@ export async function savePublicTournamentToDb(
           ok: false,
           provider: status.provider,
           upstreamError: true,
-          error: await formatSupabaseHttpError(res, [url, key]),
+          error: await formatSupabaseHttpError(res, [url, key, rawKey]),
         }
       }
       return { ok: true, updatedAt, provider: status.provider }
@@ -467,7 +608,7 @@ export async function savePublicTournamentToDb(
         ok: false,
         provider: status.provider,
         upstreamError: true,
-        error: formatNetworkError(err, 'Supabase request failed', [url, key]),
+        error: formatNetworkError(err, 'Supabase request failed', [url, key, rawKey]),
       }
     }
   }
@@ -556,7 +697,8 @@ export async function readPublicTournamentFromDb(codeRaw: string): Promise<Publi
   }
 
   if (status.provider === 'supabase') {
-    const { url, key } = getSupabaseEnv()!
+    const sbEnv = getSupabaseEnv()!
+    const { url, key, rawKey, keyFormat } = sbEnv
     const urlCheck = validateSupabaseApiUrl(url)
     if (!urlCheck.ok) {
       return {
@@ -565,6 +707,16 @@ export async function readPublicTournamentFromDb(codeRaw: string): Promise<Publi
         provider: status.provider,
         upstreamError: true,
         error: urlCheck.error,
+      }
+    }
+    if (keyFormat === 'sb_publishable') {
+      return {
+        ok: false,
+        entry: null,
+        provider: status.provider,
+        upstreamError: true,
+        error:
+          'Configured Supabase key is a publishable key (sb_publishable_...), which cannot bypass RLS. Set SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY to your sb_secret_... secret key.',
       }
     }
     try {
@@ -583,7 +735,7 @@ export async function readPublicTournamentFromDb(codeRaw: string): Promise<Publi
           entry: null,
           provider: status.provider,
           upstreamError: true,
-          error: await formatSupabaseHttpError(res, [url, key]),
+          error: await formatSupabaseHttpError(res, [url, key, rawKey]),
         }
       }
       const rows = (await res.json()) as Array<{ payload: Record<string, unknown>; updated_at: string }>
@@ -598,7 +750,7 @@ export async function readPublicTournamentFromDb(codeRaw: string): Promise<Publi
         entry: null,
         provider: status.provider,
         upstreamError: true,
-        error: formatNetworkError(err, 'Supabase request failed', [url, key]),
+        error: formatNetworkError(err, 'Supabase request failed', [url, key, rawKey]),
       }
     }
   }
@@ -670,7 +822,18 @@ export async function probePublicDbConnection(): Promise<{
     dnsResolved?: boolean
     dnsAddressCount?: number
     dnsErrorCode?: string
+    keyEnvSource?: 'SUPABASE_SECRET_KEY' | 'SUPABASE_SERVICE_ROLE_KEY'
+    keyFormat?: SupabaseKeyFormat
+    keyLength?: number
+    hadBearerPrefix?: boolean
+    hadWhitespaceOrQuotes?: boolean
+    authHeadersSent?: string[]
     httpStatus?: number
+    authSource?: SupabaseAuthSource
+    upstreamCode?: string
+    upstreamMessage?: string
+    wwwAuthenticate?: string
+    bodyLength?: number
     fetchErrorCode?: string
     fetchCause?: string
   }
@@ -681,7 +844,10 @@ export async function probePublicDbConnection(): Promise<{
   }
 
   if (status.provider === 'supabase') {
-    const { url, key } = getSupabaseEnv()!
+    const sbEnv = getSupabaseEnv()!
+    const { url, key, rawKey, keyEnvSource, keyFormat, hadBearerPrefix, hadWhitespaceOrQuotes } = sbEnv
+    const requestHeaders = buildSupabaseHeaders(key, { Accept: 'application/json' })
+    const authHeadersSent = Object.keys(requestHeaders).filter((h) => h.toLowerCase() === 'apikey' || h.toLowerCase() === 'authorization')
     const urlCheck = validateSupabaseApiUrl(url)
     if (!urlCheck.ok || !urlCheck.parsed) {
       return {
@@ -692,10 +858,36 @@ export async function probePublicDbConnection(): Promise<{
           urlValid: false,
           scheme: urlCheck.scheme,
           hostShape: urlCheck.hostShape,
+          keyEnvSource,
+          keyFormat,
+          keyLength: key.length,
+          hadBearerPrefix,
+          hadWhitespaceOrQuotes,
+          authHeadersSent,
         },
       }
     }
     const parsedUrl = urlCheck.parsed
+
+    if (keyFormat === 'sb_publishable') {
+      return {
+        ...status,
+        reachable: false,
+        error:
+          'Configured Supabase key is a publishable key (sb_publishable_...), which cannot bypass RLS. Set SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY to your sb_secret_... secret key.',
+        diagnostics: {
+          urlValid: true,
+          scheme: parsedUrl.protocol.replace(/:$/, ''),
+          hostShape: urlCheck.hostShape,
+          keyEnvSource,
+          keyFormat,
+          keyLength: key.length,
+          hadBearerPrefix,
+          hadWhitespaceOrQuotes,
+          authHeadersSent,
+        },
+      }
+    }
 
     let dnsResolved = false
     let dnsAddressCount = 0
@@ -714,15 +906,16 @@ export async function probePublicDbConnection(): Promise<{
 
     try {
       const res = await fetch(`${url}/rest/v1/curius_public_tournaments?select=public_code&limit=1`, {
-        headers: buildSupabaseHeaders(key, { Accept: 'application/json' }),
+        headers: requestHeaders,
         cache: 'no-store',
         signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(8000) : undefined,
       })
       if (!res.ok) {
+        const parsedErr = await inspectSupabaseHttpError(res, [url, key, rawKey])
         return {
           ...status,
           reachable: false,
-          error: await formatSupabaseHttpError(res, [url, key]),
+          error: parsedErr.formatted,
           diagnostics: {
             urlValid: true,
             scheme: parsedUrl.protocol.replace(/:$/, ''),
@@ -730,7 +923,18 @@ export async function probePublicDbConnection(): Promise<{
             dnsResolved,
             dnsAddressCount,
             dnsErrorCode,
+            keyEnvSource,
+            keyFormat,
+            keyLength: key.length,
+            hadBearerPrefix,
+            hadWhitespaceOrQuotes,
+            authHeadersSent,
             httpStatus: res.status,
+            authSource: parsedErr.authSource,
+            upstreamCode: parsedErr.upstreamCode,
+            upstreamMessage: parsedErr.upstreamMessage,
+            wwwAuthenticate: parsedErr.wwwAuthenticate,
+            bodyLength: parsedErr.bodyLength,
           },
         }
       }
@@ -744,11 +948,17 @@ export async function probePublicDbConnection(): Promise<{
           dnsResolved,
           dnsAddressCount,
           dnsErrorCode,
+          keyEnvSource,
+          keyFormat,
+          keyLength: key.length,
+          hadBearerPrefix,
+          hadWhitespaceOrQuotes,
+          authHeadersSent,
           httpStatus: res.status,
         },
       }
     } catch (err) {
-      const net = extractNetworkErrorDetails(err, 'Supabase probe failed', [url, key])
+      const net = extractNetworkErrorDetails(err, 'Supabase probe failed', [url, key, rawKey])
       return {
         ...status,
         reachable: false,
@@ -760,6 +970,12 @@ export async function probePublicDbConnection(): Promise<{
           dnsResolved,
           dnsAddressCount,
           dnsErrorCode,
+          keyEnvSource,
+          keyFormat,
+          keyLength: key.length,
+          hadBearerPrefix,
+          hadWhitespaceOrQuotes,
+          authHeadersSent,
           fetchErrorCode: net.code,
           fetchCause: net.causeText,
         },
