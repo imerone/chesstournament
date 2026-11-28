@@ -56,7 +56,7 @@ describe("President's Cup 2026 Preset", () => {
     expect(input.swiss?.tiebreakOrder).not.toContain('sonneborn_berger')
     expect(input.regulations?.timeControl?.initialMinutes).toBe(10)
     expect(input.regulations?.timeControl?.incrementSeconds).toBe(0)
-    expect(input.regulations?.timeControl?.rulesStandard).toBe('FIDE Blitz Rules')
+    expect(input.regulations?.timeControl?.rulesStandard).toBe('FIDE Rapid Rules')
     expect(input.regulations?.officialPairingSoftware).toBe('Sevilla')
     expect(input.regulations?.noShowThresholdMinutes).toBe(10)
     expect(input.regulations?.categories.separateMenAndWomen).toBe(true)
@@ -69,23 +69,26 @@ describe("President's Cup 2026 Preset", () => {
 })
 
 describe('Schedule Conflict & Deadline Detection', () => {
-  it('flags the official schedule overlap (11:00–11:15 vs 11:10–14:15) without altering schedule', () => {
+  it('ensures President’s Cup 2026 schedule has no overlap and flags injected overlaps', () => {
     const preset = getPresetById('presidents_cup_2026')!
     const input = buildTournamentInputFromPreset(preset)
     const schedule = input.regulations!.schedule
 
-    const conflicts = detectScheduleConflicts(schedule)
+    expect(detectScheduleConflicts(schedule)).toEqual([])
+    expect(schedule[0].startTime).toBe('11:00')
+    expect(schedule[0].endTime).toBe('11:15')
+    expect(schedule[1].startTime).toBe('11:15')
+    expect(schedule[1].endTime).toBe('14:15')
+
+    const overlappingSchedule = schedule.map((ev, idx) =>
+      idx === 1 ? { ...ev, startTime: '11:10' } : ev
+    )
+    const conflicts = detectScheduleConflicts(overlappingSchedule)
     expect(conflicts).toHaveLength(1)
     expect(conflicts[0].severity).toBe('warning')
     expect(conflicts[0].message).toContain('5 min overlap')
     expect(conflicts[0].eventATitle).toBe('Opening ceremony')
     expect(conflicts[0].eventBTitle).toBe('Rounds 1–7')
-
-    // Official times are NEVER silently altered
-    expect(schedule[0].startTime).toBe('11:00')
-    expect(schedule[0].endTime).toBe('11:15')
-    expect(schedule[1].startTime).toBe('11:10')
-    expect(schedule[1].endTime).toBe('14:15')
   })
 
   it('detects invalid/inverted time ranges and parses valid times', () => {
@@ -126,8 +129,22 @@ describe('Pre-Launch Validation Engine', () => {
     expect(report.canLaunch).toBe(false)
     expect(report.criticalErrors.some((e) => e.code === 'MISSING_ARBITER')).toBe(true)
     expect(report.criticalErrors.some((e) => e.code === 'INSUFFICIENT_PARTICIPANTS')).toBe(true)
-    expect(report.warnings.some((w) => w.code === 'SCHEDULE_CONFLICT')).toBe(true)
+    expect(report.warnings.some((w) => w.code === 'SCHEDULE_CONFLICT')).toBe(false)
     expect(report.warnings.some((w) => w.code === 'REGISTRATION_DEADLINE_PASSED')).toBe(true)
+
+    const overlappingInput = {
+      ...input,
+      regulations: input.regulations
+        ? {
+            ...input.regulations,
+            schedule: input.regulations.schedule.map((ev, idx) =>
+              idx === 1 ? { ...ev, startTime: '11:10' } : ev
+            ),
+          }
+        : undefined,
+    }
+    const overlapReport = validateTournamentPreLaunch(overlappingInput, [], [], [], new Date('2026-11-28T10:00:00'))
+    expect(overlapReport.warnings.some((w) => w.code === 'SCHEDULE_CONFLICT')).toBe(true)
   })
 
   it('passes critical validation with valid 1st-year participants and warns if < 3 women', () => {

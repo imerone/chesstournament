@@ -18,8 +18,8 @@ export function AdminLayout() {
   const toggleTheme = useWorkspaceStore((s) => s.toggleTheme)
   const setLanguage = useWorkspaceStore((s) => s.setLanguage)
 
-  const handleLogout = () => {
-    logout()
+  const handleLogout = async () => {
+    await logout()
     navigate('/login')
   }
 
@@ -70,6 +70,11 @@ export function AdminLayout() {
             <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {currentUser?.name}
             </div>
+            {currentUser?.username && (
+              <div style={{ fontSize: '11px', fontFamily: 'monospace', color: 'var(--text-secondary)' }}>
+                @{currentUser.username}
+              </div>
+            )}
             <div style={{ fontSize: '10px', color: 'var(--brand-violet)', textTransform: 'uppercase', fontWeight: 700 }}>
               {currentUser?.role}
             </div>
@@ -122,24 +127,24 @@ export function AdminLayout() {
       {/* Main Content Area */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: '100vh', minWidth: 0 }}>
         <header className="app-header">
-          <div className="header-left">
-            <h2 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--text-primary)', margin: 0 }}>
+          <div className="header-left" style={{ minWidth: 0 }}>
+            <h2 style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-primary)', margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {t.v3.admin.systemAdmin}
             </h2>
           </div>
 
-          <div className="header-right" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span className="text-xs text-tertiary" style={{ fontWeight: 600 }}>
+          <div className="header-right">
+            <span className="text-xs text-tertiary header-meta-secondary" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>
               {t.v3.admin.platformVersion}
             </span>
 
-            <div style={{ display: 'flex', gap: '4px' }}>
+            <div className="lang-switcher-group">
               {LANGUAGES.map((lang) => (
                 <button
                   key={lang.code}
                   type="button"
                   onClick={() => setLanguage(lang.code)}
-                  className={`btn btn-sm ${language === lang.code ? 'btn-primary' : 'btn-ghost'}`}
+                  className={`lang-switcher-btn ${language === lang.code ? 'active' : ''}`}
                 >
                   {lang.label}
                 </button>
@@ -149,10 +154,11 @@ export function AdminLayout() {
             <button
               type="button"
               onClick={toggleTheme}
-              className="btn btn-ghost btn-icon"
+              className="btn btn-ghost btn-icon btn-sm"
               aria-label={t.v3.auth.switchTheme}
+              style={{ width: '30px', height: '30px', minHeight: '30px', padding: 0 }}
             >
-              {theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}
+              {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
             </button>
           </div>
         </header>

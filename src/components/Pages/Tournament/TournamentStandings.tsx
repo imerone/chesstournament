@@ -202,8 +202,8 @@ export default function TournamentStandings() {
         </div>
 
         {/* Category Classification Tabs */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-          <div style={{ display: 'flex', gap: '6px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', maxWidth: '100%' }}>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', maxWidth: '100%' }}>
             <button
               className={`btn btn-sm ${indTab === 'overall' ? 'btn-primary' : 'btn-secondary'}`}
               onClick={() => setIndTab('overall')}
@@ -228,7 +228,7 @@ export default function TournamentStandings() {
             )}
           </div>
 
-          <div style={{ position: 'relative', minWidth: '220px' }}>
+          <div style={{ position: 'relative', flex: '1 1 180px', minWidth: 0, maxWidth: '100%' }}>
             <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-tertiary)' }} />
             <input
               className="form-input"
@@ -240,13 +240,17 @@ export default function TournamentStandings() {
           </div>
         </div>
 
-        {/* Female Prize Minimum Threshold Banner */}
+        {/* Female Prize Minimum Threshold / Category Verification Banner */}
         {activeTournament.regulations?.categories.separateMenAndWomen &&
           !individualBundle.femalePrizesAwarded &&
           (indTab === 'women' || indTab === 'overall') && (
             <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid var(--warning)', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '13px' }}>
               <AlertTriangle size={16} style={{ color: 'var(--warning)', flexShrink: 0 }} />
-              <span>{t.v3.standings.femalePrizesNotAwarded}</span>
+              <span>
+                {individualBundle.femalePrizesStatus === 'unverified'
+                  ? t.v3.standings.femalePrizesUnverified
+                  : t.v3.standings.femalePrizesNotAwarded}
+              </span>
             </div>
           )}
 
@@ -562,7 +566,7 @@ export default function TournamentStandings() {
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-xs mb-lg p-xs" style={{ background: 'var(--bg-elevated)', borderRadius: '10px', border: '1px solid var(--border-light)', width: 'fit-content' }}>
+      <div className="flex gap-xs mb-lg p-xs" style={{ background: 'var(--bg-elevated)', borderRadius: '10px', border: '1px solid var(--border-light)', width: 'fit-content', maxWidth: '100%', flexWrap: 'wrap' }}>
         <button className={`btn ${teamTab === 'teams' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTeamTab('teams')} style={{ gap: '6px' }}>
           <Trophy size={16} /> {t.common.teamsTab}
         </button>

@@ -31,17 +31,29 @@ export interface PublicDbWriteResult {
   error?: string
 }
 
-const LOCAL_CACHE_DIR = path.resolve(process.cwd(), '.curius-cache')
-const LOCAL_CACHE_FILE = path.join(LOCAL_CACHE_DIR, 'public-tournaments.json')
+function getLocalCacheDir(): string {
+  return process.env.CURIUS_CACHE_DIR
+    ? path.resolve(process.env.CURIUS_CACHE_DIR)
+    : path.resolve(process.cwd(), '.curius-cache')
+}
+
+function getLocalCacheFile(): string {
+  return path.join(getLocalCacheDir(), 'public-tournaments.json')
+}
+
 const memoryCache = new Map<string, PublicDbEntry>()
 let pgSchemaInitialized = false
 
-function normalizeCode(raw: string | null | undefined): string {
+export function resetLocalDbMemoryCacheForTests(): void {
+  memoryCache.clear()
+}
+
+export function normalizeCode(raw: string | null | undefined): string {
   if (!raw || typeof raw !== 'string') return ''
   return raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 16)
 }
 
-function getRedisEnv(): { url: string; token: string } | null {
+export function getRedisEnv(): { url: string; token: string } | null {
   const url = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').trim()
   const token = (process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '').trim()
   if (url && token) return { url: url.replace(/\/$/, ''), token }
@@ -87,7 +99,7 @@ export function classifySupabaseKey(key: string): SupabaseKeyFormat {
   return 'unknown'
 }
 
-function getSupabaseEnv(): SupabaseEnvConfig | null {
+export function getSupabaseEnv(): SupabaseEnvConfig | null {
   const url = stripWrappingQuotes(process.env.SUPABASE_URL || '')
     .replace(/\/rest\/v1\/?$/i, '')
     .replace(/\/+$/, '')
@@ -128,7 +140,7 @@ interface SupabaseUrlCheckResult {
   error?: string
 }
 
-function validateSupabaseApiUrl(urlStr: string): SupabaseUrlCheckResult {
+export function validateSupabaseApiUrl(urlStr: string): SupabaseUrlCheckResult {
   let parsed: URL
   try {
     parsed = new URL(urlStr)
@@ -237,7 +249,7 @@ function extractNetworkErrorDetails(
   }
 }
 
-function formatNetworkError(err: unknown, fallback: string, secrets: string[] = []): string {
+export function formatNetworkError(err: unknown, fallback: string, secrets: string[] = []): string {
   return extractNetworkErrorDetails(err, fallback, secrets).formatted
 }
 
@@ -263,7 +275,7 @@ export function buildSupabaseHeaders(key: string, extra: Record<string, string> 
   return headers
 }
 
-function getPostgresUrl(): string | null {
+export function getPostgresUrl(): string | null {
   const url = (process.env.POSTGRES_URL || process.env.DATABASE_URL || '').trim()
   return url || null
 }
@@ -285,7 +297,7 @@ export function getDbProviderStatus(): DbProviderStatus {
  * Strips any API keys, JWTs, Bearer tokens, connection strings, or Supabase hostnames
  * before returning backend diagnostics.
  */
-function redactSecretText(raw: string, secrets: string[] = []): string {
+export function redactSecretText(raw: string, secrets: string[] = []): string {
   let out = raw || ''
   for (const secret of secrets) {
     if (secret) out = out.split(secret).join('[redacted]')
@@ -311,7 +323,7 @@ interface ParsedSupabaseHttpError {
   formatted: string
 }
 
-async function inspectSupabaseHttpError(res: Response, secrets: string[]): Promise<ParsedSupabaseHttpError> {
+export async function inspectSupabaseHttpError(res: Response, secrets: string[]): Promise<ParsedSupabaseHttpError> {
   let code = ''
   let message = ''
   let hint = ''
@@ -421,7 +433,7 @@ async function inspectSupabaseHttpError(res: Response, secrets: string[]): Promi
   }
 }
 
-async function formatSupabaseHttpError(res: Response, secrets: string[]): Promise<string> {
+export async function formatSupabaseHttpError(res: Response, secrets: string[]): Promise<string> {
   return (await inspectSupabaseHttpError(res, secrets)).formatted
 }
 
@@ -440,6 +452,8 @@ function wrapSanitizedEntry(updatedAtRaw: unknown, payloadRaw: unknown): PublicD
 const FORBIDDEN_PUBLIC_KEYS = new Set([
   'id',
   'tournamentId',
+  'ownerUserId',
+  'owner_user_id',
   'participantId',
   'playerId',
   'opponentId',
@@ -485,8 +499,9 @@ export function sanitizePublicTournamentPayload(raw: unknown): Record<string, un
 function loadLocalStore(): void {
   if (memoryCache.size > 0) return
   try {
-    if (fs.existsSync(LOCAL_CACHE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(LOCAL_CACHE_FILE, 'utf8')) as Record<string, PublicDbEntry>
+    const file = getLocalCacheFile()
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, PublicDbEntry>
       for (const [k, v] of Object.entries(parsed)) {
         if (k && v?.tournament) memoryCache.set(normalizeCode(k), v)
       }
@@ -498,8 +513,8 @@ function loadLocalStore(): void {
 
 function flushLocalStore(): void {
   try {
-    fs.mkdirSync(LOCAL_CACHE_DIR, { recursive: true })
-    fs.writeFileSync(LOCAL_CACHE_FILE, JSON.stringify(Object.fromEntries(memoryCache.entries())), 'utf8')
+    fs.mkdirSync(getLocalCacheDir(), { recursive: true })
+    fs.writeFileSync(getLocalCacheFile(), JSON.stringify(Object.fromEntries(memoryCache.entries())), 'utf8')
   } catch {
     // Read-only filesystem
   }
@@ -781,8 +796,9 @@ export async function readPublicTournamentFromDb(codeRaw: string): Promise<Publi
 
   // Always reload local file if cache missed (helps across worker processes)
   try {
-    if (fs.existsSync(LOCAL_CACHE_FILE)) {
-      const parsed = JSON.parse(fs.readFileSync(LOCAL_CACHE_FILE, 'utf8')) as Record<string, PublicDbEntry>
+    const cacheFile = getLocalCacheFile()
+    if (fs.existsSync(cacheFile)) {
+      const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf8')) as Record<string, PublicDbEntry>
       if (parsed[code]?.tournament) {
         const sanitizedEntry = wrapSanitizedEntry(parsed[code].updatedAt, parsed[code].tournament)
         if (sanitizedEntry) {

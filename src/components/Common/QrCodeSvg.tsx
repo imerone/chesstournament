@@ -109,7 +109,7 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
   players,
   playerCode = null,
   accentHex,
-  qrSize = 112,
+  qrSize = 96,
   compact = false,
   variant = 'banner',
 }) => {
@@ -257,15 +257,17 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
   return (
     <div
       data-testid="live-qr-card"
+      className={`qr-share-card ${isSidebar ? 'qr-share-sidebar' : 'qr-share-banner'}`}
       style={{
-        padding: isSidebar ? '18px' : compact ? '12px 16px' : '16px 20px',
+        padding: isSidebar ? '12px 14px' : compact ? '10px 12px' : '12px 14px',
         borderRadius: '14px',
         backgroundColor: 'var(--bg-surface)',
-        border: `1.5px solid ${accentHex}`,
+        border: `1px solid ${accentHex}44`,
+        borderTop: `3px solid ${accentHex}`,
         display: 'flex',
         flexDirection: 'column',
-        gap: isSidebar ? '14px' : '12px',
-        boxShadow: isSidebar ? '0 4px 16px rgba(15, 23, 42, 0.06)' : undefined,
+        gap: isSidebar ? '10px' : '10px',
+        boxShadow: isSidebar ? '0 4px 14px rgba(15, 23, 42, 0.06)' : '0 2px 8px rgba(15, 23, 42, 0.04)',
       }}
     >
       {/* Offscreen 512px canvas for crisp printable PNG download */}
@@ -279,23 +281,24 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
 
       {isSidebar ? (
         <>
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: '8px' }}>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '15px', fontWeight: 800, color: accentHex }}>
-              <QrCode size={17} />
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: '6px' }}>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '13px', fontWeight: 800, color: accentHex }}>
+              <QrCode size={15} />
               <span>{t.v3.liveHall.qrTitle}</span>
             </div>
-            <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+            <div style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.3 }}>
               {t.v3.liveHall.qrSubtitle}
             </div>
 
             <div
               ref={svgWrapRef}
               style={{
-                marginTop: '4px',
-                padding: '10px',
-                borderRadius: '12px',
+                marginTop: '2px',
+                padding: '6px',
+                borderRadius: '10px',
                 backgroundColor: '#ffffff',
-                border: '1px solid rgba(15, 23, 42, 0.14)',
+                border: '1px solid rgba(15, 23, 42, 0.12)',
+                boxShadow: '0 2px 6px rgba(15, 23, 42, 0.05)',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -311,15 +314,15 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '4px',
-                  fontSize: '11px',
+                  fontSize: '10.5px',
                   fontWeight: 700,
-                  padding: '3px 10px',
+                  padding: '2px 8px',
                   borderRadius: '999px',
                   backgroundColor: dbSynced ? 'var(--success-light)' : 'var(--warning-light)',
                   color: dbSynced ? 'var(--success)' : '#b45309',
                 }}
               >
-                <Database size={11} />
+                <Database size={10} />
                 {syncing ? t.v3.liveHall.syncing : dbSynced ? t.v3.liveHall.relayLiveBadge : t.v3.liveHall.portableQrBadge}
               </span>
               <button
@@ -327,11 +330,11 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                 onClick={() => void performSync(true)}
                 disabled={syncing}
                 data-testid="qr-retry-sync-btn"
-                className="btn btn-ghost btn-sm"
+                className="btn btn-secondary btn-sm"
                 title={t.v3.liveHall.syncNow}
-                style={{ padding: '2px 7px', fontSize: '11px', gap: '4px' }}
+                style={{ padding: '2px 8px', minHeight: '24px', fontSize: '10.5px', gap: '4px', borderRadius: '999px' }}
               >
-                <RefreshCw size={11} /> {t.v3.liveHall.syncNow}
+                <RefreshCw size={10} /> {t.v3.liveHall.syncNow}
               </button>
             </div>
           </div>
@@ -340,12 +343,12 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
             data-testid="qr-resolved-url"
             title={qrUrl}
             style={{
-              padding: '6px 9px',
+              padding: '5px 8px',
               borderRadius: '8px',
-              backgroundColor: 'var(--bg-surface-secondary)',
+              backgroundColor: 'var(--bg-elevated)',
               border: '1px solid var(--border-color)',
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-              fontSize: '12px',
+              fontSize: '11px',
               fontWeight: 700,
               color: 'var(--text-primary)',
               overflow: 'hidden',
@@ -358,35 +361,32 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
             {qrUrl}
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '6px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            <div className="qr-action-grid">
               <button
                 type="button"
                 onClick={handleDownloadPng}
-                className="btn btn-secondary btn-sm"
+                className="btn btn-secondary btn-sm qr-action-btn"
                 data-testid="qr-download-png-btn"
-                style={{ justifyContent: 'center', padding: '6px 8px' }}
               >
-                <Download size={13} /> {t.v3.liveHall.downloadPng}
+                <Download size={12} /> <span>{t.v3.liveHall.downloadPng}</span>
               </button>
               <button
                 type="button"
                 onClick={handleDownloadSvg}
-                className="btn btn-secondary btn-sm"
+                className="btn btn-secondary btn-sm qr-action-btn"
                 data-testid="qr-download-svg-btn"
-                style={{ justifyContent: 'center', padding: '6px 8px' }}
               >
-                <Download size={13} /> {t.v3.liveHall.downloadSvg}
+                <Download size={12} /> <span>{t.v3.liveHall.downloadSvg}</span>
               </button>
               <button
                 type="button"
                 onClick={() => void handleCopy()}
-                className="btn btn-secondary btn-sm"
+                className="btn btn-secondary btn-sm qr-action-btn"
                 data-testid="qr-copy-url-btn"
-                style={{ justifyContent: 'center', padding: '6px 8px' }}
               >
-                {copied ? <Check size={13} /> : <Copy size={13} />}
-                {copied ? t.v3.liveHall.copied : t.v3.liveHall.copyLink}
+                {copied ? <Check size={12} /> : <Copy size={12} />}
+                <span>{copied ? t.v3.liveHall.copied : t.v3.liveHall.copyLink}</span>
               </button>
             </div>
 
@@ -403,9 +403,12 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                 textDecoration: 'none',
                 justifyContent: 'center',
                 width: '100%',
+                minHeight: '32px',
+                padding: '6px 10px',
+                fontSize: '12px',
               }}
             >
-              <ExternalLink size={14} /> {t.v3.liveHall.openPublicStats}
+              <ExternalLink size={13} /> {t.v3.liveHall.openPublicStats}
             </Link>
           </div>
 
@@ -495,33 +498,26 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
         </>
       ) : (
         <>
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '16px',
-              flexWrap: 'wrap',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0, flex: '1 1 300px' }}>
+          <div className="qr-banner-layout">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: '1 1 240px' }}>
               <div
                 ref={svgWrapRef}
                 style={{
-                  padding: '6px',
+                  padding: '5px',
                   borderRadius: '10px',
                   backgroundColor: '#ffffff',
-                  border: '1px solid rgba(15, 23, 42, 0.14)',
+                  border: '1px solid rgba(15, 23, 42, 0.12)',
                   flexShrink: 0,
+                  display: 'inline-flex',
                 }}
               >
                 <QrCodeSvg value={qrUrl} size={qrSize} label={t.v3.liveHall.qrTitle} />
               </div>
 
               <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '14px', fontWeight: 800, color: accentHex }}>
-                    <QrCode size={16} />
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '13px', fontWeight: 800, color: accentHex }}>
+                    <QrCode size={15} />
                     {t.v3.liveHall.qrTitle}
                   </span>
                   <span
@@ -530,7 +526,7 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '4px',
-                      fontSize: '11px',
+                      fontSize: '10.5px',
                       fontWeight: 700,
                       padding: '2px 8px',
                       borderRadius: '999px',
@@ -538,7 +534,7 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                       color: dbSynced ? 'var(--success)' : '#b45309',
                     }}
                   >
-                    <Database size={11} />
+                    <Database size={10} />
                     {syncing ? t.v3.liveHall.syncing : dbSynced ? t.v3.liveHall.relayLiveBadge : t.v3.liveHall.portableQrBadge}
                   </span>
                   <button
@@ -546,14 +542,14 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                     onClick={() => void performSync(true)}
                     disabled={syncing}
                     data-testid="qr-retry-sync-btn"
-                    className="btn btn-ghost btn-sm"
-                    style={{ padding: '2px 7px', fontSize: '11px', gap: '4px' }}
+                    className="btn btn-secondary btn-sm"
+                    style={{ padding: '2px 8px', minHeight: '22px', fontSize: '10.5px', gap: '4px', borderRadius: '999px' }}
                   >
-                    <RefreshCw size={11} /> {t.v3.liveHall.syncNow}
+                    <RefreshCw size={10} /> {t.v3.liveHall.syncNow}
                   </button>
                 </div>
 
-                <div style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '3px' }}>
+                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                   {t.v3.liveHall.qrSubtitle}
                 </div>
 
@@ -561,19 +557,19 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                   data-testid="qr-resolved-url"
                   title={qrUrl}
                   style={{
-                    marginTop: '6px',
+                    marginTop: '5px',
                     padding: '4px 8px',
                     borderRadius: '7px',
-                    backgroundColor: 'var(--bg-surface-secondary)',
+                    backgroundColor: 'var(--bg-elevated)',
                     border: '1px solid var(--border-color)',
                     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                    fontSize: '12px',
+                    fontSize: '11px',
                     fontWeight: 700,
                     color: 'var(--text-primary)',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
-                    maxWidth: '460px',
+                    maxWidth: '100%',
                   }}
                 >
                   {qrUrl}
@@ -581,31 +577,31 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', flexShrink: 0 }}>
+            <div className="qr-banner-actions">
               <button
                 type="button"
                 onClick={handleDownloadPng}
-                className="btn btn-secondary btn-sm"
+                className="btn btn-secondary btn-sm qr-action-btn"
                 data-testid="qr-download-png-btn"
               >
-                <Download size={13} /> {t.v3.liveHall.downloadPng}
+                <Download size={12} /> <span>{t.v3.liveHall.downloadPng}</span>
               </button>
               <button
                 type="button"
                 onClick={handleDownloadSvg}
-                className="btn btn-secondary btn-sm"
+                className="btn btn-secondary btn-sm qr-action-btn"
                 data-testid="qr-download-svg-btn"
               >
-                <Download size={13} /> {t.v3.liveHall.downloadSvg}
+                <Download size={12} /> <span>{t.v3.liveHall.downloadSvg}</span>
               </button>
               <button
                 type="button"
                 onClick={() => void handleCopy()}
-                className="btn btn-secondary btn-sm"
+                className="btn btn-secondary btn-sm qr-action-btn"
                 data-testid="qr-copy-url-btn"
               >
-                {copied ? <Check size={13} /> : <Copy size={13} />}
-                {copied ? t.v3.liveHall.copied : t.v3.liveHall.copyLink}
+                {copied ? <Check size={12} /> : <Copy size={12} />}
+                <span>{copied ? t.v3.liveHall.copied : t.v3.liveHall.copyLink}</span>
               </button>
               <Link
                 to={relativePath}
@@ -613,14 +609,14 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                 onClick={() => {
                   if (!dbSynced) void performSync(true)
                 }}
-                className="btn btn-sm btn-primary"
+                className="btn btn-sm btn-primary qr-action-btn"
                 style={{
                   backgroundColor: accentHex,
                   borderColor: accentHex,
                   textDecoration: 'none',
                 }}
               >
-                <ExternalLink size={13} /> {t.v3.liveHall.openPublicStats}
+                <ExternalLink size={12} /> <span>{t.v3.liveHall.openPublicStats}</span>
               </Link>
             </div>
           </div>
@@ -683,7 +679,7 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                 </div>
               )}
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', width: '100%', maxWidth: '380px' }}>
                 <input
                   type="url"
                   value={customInput}
@@ -692,7 +688,7 @@ export const PublicQrSharePanel: React.FC<PublicQrSharePanelProps> = ({
                   aria-label={t.v3.liveHall.publicUrlLabel}
                   data-testid="qr-custom-origin-input"
                   className="form-input"
-                  style={{ width: '240px', padding: '4px 8px', fontSize: '12px' }}
+                  style={{ flex: '1 1 150px', minWidth: 0, maxWidth: '240px', padding: '4px 8px', fontSize: '11px' }}
                 />
                 <button
                   type="button"

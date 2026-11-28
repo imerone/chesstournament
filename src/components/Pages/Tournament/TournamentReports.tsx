@@ -128,8 +128,8 @@ export default function TournamentReports() {
         {/* A. NARXOZ UNIVERSITY OFFICIAL REPORT */}
         <div className="card" style={{ padding: '22px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '16px', borderTop: '3px solid #991b2e' }} data-testid="report-card-narxoz">
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px' }}>
-              <img src="/narxoz.png" alt="Narxoz University" style={{ width: '32px', height: '32px', objectFit: 'contain' }} />
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px', flexWrap: 'wrap' }}>
+              <img src="/narxoz.png" alt="Narxoz University" style={{ width: '30px', height: '30px', objectFit: 'contain' }} />
               <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 700, color: 'var(--text-primary)' }}>
                 {t.v3.reports.narxozTitle}
               </h3>

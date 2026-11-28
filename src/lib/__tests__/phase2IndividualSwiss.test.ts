@@ -488,4 +488,25 @@ describe('Pairing Export/Import & Individual RR/KO', () => {
     })
     expect(ko).toHaveLength(3) // Next pow2 = 8 -> 3 rounds
   })
+
+  it('distinguishes unverified categories from definitively not-awarded female prizes', () => {
+    const unspecifiedParticipants = makeParticipants(3).map((p) => ({
+      ...p,
+      gender: 'unspecified' as const,
+    }))
+    const tour = makeIndividualSwissTournament(unspecifiedParticipants)
+    const standings = calculateIndividualTournamentStandings(tour, unspecifiedParticipants, 'all')
+    const bundle = splitCategoryStandings(standings, {
+      separateMenAndWomen: true,
+      minFemaleParticipantsForPrizes: 3,
+      divisionMode: 'combined_with_category_prizes',
+    })
+
+    expect(bundle.categoriesVerified).toBe(false)
+    expect(bundle.unspecifiedCount).toBe(3)
+    expect(bundle.femalePrizesAwarded).toBe(false)
+    expect(bundle.femalePrizesStatus).toBe('unverified')
+    expect(bundle.femalePrizeNotice).toContain('Category verification pending')
+    expect(bundle.femalePrizeNotice).not.toContain('NOT awarded')
+  })
 })

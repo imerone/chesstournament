@@ -1,5 +1,6 @@
 import { useEffect, lazy, Suspense } from 'react'
-import { Routes, Route, useLocation } from 'react-router-dom'
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { initializeAuthSession } from './hooks/useAuth'
 import { useWorkspaceStore } from './stores/workspaceStore'
 
 // Loading skeleton/spinner matching deep space dark theme
@@ -70,6 +71,15 @@ function App() {
 
   useEffect(() => {
     initialize()
+    const pathNow = window.location.pathname.replace(/\/+$/, '') || '/'
+    const isPublicSpectator =
+      pathNow === '/s' ||
+      pathNow.startsWith('/s/') ||
+      pathNow === '/spectator' ||
+      pathNow.startsWith('/spectator/')
+    if (!isPublicSpectator) {
+      void initializeAuthSession()
+    }
     const onStorage = (e: StorageEvent) => {
       if (e.key === 'curius-theme' && (e.newValue === 'light' || e.newValue === 'dark')) {
         useWorkspaceStore.getState().setTheme(e.newValue)
@@ -97,28 +107,34 @@ function App() {
     return <LoadingSpinner />
   }
 
-  // Render separate windows without the main layout
+  // Render separate projector/live windows STRICTLY behind authentication
   if (isStandingsWindow) {
     return (
-      <Suspense fallback={<LoadingSpinner />}>
-        <StandingsWindow />
-      </Suspense>
+      <ProtectedRoute>
+        <Suspense fallback={<LoadingSpinner />}>
+          <StandingsWindow />
+        </Suspense>
+      </ProtectedRoute>
     )
   }
 
   if (isRoundWindow) {
     return (
-      <Suspense fallback={<LoadingSpinner />}>
-        <CurrentRoundWindow />
-      </Suspense>
+      <ProtectedRoute>
+        <Suspense fallback={<LoadingSpinner />}>
+          <CurrentRoundWindow />
+        </Suspense>
+      </ProtectedRoute>
     )
   }
 
   if (isInfoWindow) {
     return (
-      <Suspense fallback={<LoadingSpinner />}>
-        <LiveHallWindow initialMode="standings" />
-      </Suspense>
+      <ProtectedRoute>
+        <Suspense fallback={<LoadingSpinner />}>
+          <LiveHallWindow initialMode="standings" />
+        </Suspense>
+      </ProtectedRoute>
     )
   }
 
@@ -133,9 +149,10 @@ function App() {
   return (
     <Suspense fallback={<LoadingSpinner />}>
       <Routes>
-        {/* Public Auth Routes */}
+        {/* Public Sign-In & Disabled Registration Routes */}
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
+        <Route path="/signup" element={<RegisterPage />} />
 
         {/* Protected Admin Routes */}
         <Route path="/admin" element={
@@ -170,6 +187,7 @@ function App() {
             <Route path="reports" element={<TournamentReports />} />
           </Route>
         </Route>
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Suspense>
   )

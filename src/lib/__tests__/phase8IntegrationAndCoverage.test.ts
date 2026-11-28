@@ -231,16 +231,31 @@ describe("Phase 8 — End-to-End Simulation: President's Cup Narxoz 2026 (25 Stu
       updatedAt: now,
     }
 
-    // 3. Pre-Launch Validation (checks after deadline 2026-11-27T12:00 + 11:10-11:15 overlap)
+    // 3. Pre-Launch Validation (checks after deadline 2026-11-27T12:00 and clean non-overlapping schedule 11:15-14:15)
     const checkDate = new Date('2026-11-28T10:00:00+05:00')
     const validation = validateTournamentPreLaunch(tournament, participants, [], [], checkDate)
     expect(validation.criticalErrors).toEqual([])
-    expect(validation.warnings.some((w) => w.code === 'SCHEDULE_CONFLICT')).toBe(true)
+    expect(validation.warnings.some((w) => w.code === 'SCHEDULE_CONFLICT')).toBe(false)
     expect(validation.warnings.some((w) => w.code === 'REGISTRATION_DEADLINE_PASSED')).toBe(true)
-    // Ensure official schedule times were NEVER silently altered
     expect(tournament.regulations?.schedule[0].startTime).toBe('11:00')
     expect(tournament.regulations?.schedule[0].endTime).toBe('11:15')
-    expect(tournament.regulations?.schedule[1].startTime).toBe('11:10')
+    expect(tournament.regulations?.schedule[1].startTime).toBe('11:15')
+    expect(tournament.regulations?.timeControl?.rulesStandard).toBe('FIDE Rapid Rules')
+
+    // Ensure schedule conflict detector catches overlaps when injected
+    const overlappingTournament = {
+      ...tournament,
+      regulations: tournament.regulations
+        ? {
+            ...tournament.regulations,
+            schedule: tournament.regulations.schedule.map((ev, idx) =>
+              idx === 1 ? { ...ev, startTime: '11:10' } : ev
+            ),
+          }
+        : undefined,
+    }
+    const overlapCheck = validateTournamentPreLaunch(overlappingTournament, participants, [], [], checkDate)
+    expect(overlapCheck.warnings.some((w) => w.code === 'SCHEDULE_CONFLICT')).toBe(true)
 
     tournament.status = 'running'
 

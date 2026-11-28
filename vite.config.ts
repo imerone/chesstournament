@@ -8,8 +8,13 @@ import {
   getDbProviderStatus,
   probePublicDbConnection,
   readPublicTournamentFromDb,
-  savePublicTournamentToDb,
 } from './api/_lib/publicDb'
+import {
+  handleAdminUsersEndpoint,
+  handleAuthEndpoint,
+  handleProtectedPublicSync,
+  handleWorkspaceEndpoint,
+} from './api/_lib/httpHandlers'
 
 const SERVER_DB_ENV_KEYS = [
   'SUPABASE_URL',
@@ -21,6 +26,10 @@ const SERVER_DB_ENV_KEYS = [
   'KV_REST_API_TOKEN',
   'UPSTASH_REDIS_REST_URL',
   'UPSTASH_REDIS_REST_TOKEN',
+  'AUTH_SESSION_SECRET',
+  'SESSION_SECRET',
+  'CURIUS_ADMIN_USERNAME',
+  'CURIUS_ADMIN_PASSWORD',
 ] as const
 
 /**
@@ -80,25 +89,6 @@ function sendJson(res: ServerResponse, status: number, data: unknown) {
   res.end(JSON.stringify(data))
 }
 
-function readJsonBody(req: IncomingMessage): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = []
-    let size = 0
-    req.on('data', (chunk: Buffer) => {
-      size += chunk.length
-      if (size <= 2_000_000) chunks.push(chunk)
-    })
-    req.on('end', () => {
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-      } catch (err) {
-        reject(err)
-      }
-    })
-    req.on('error', reject)
-  })
-}
-
 function curiusPublicApiPlugin(): Plugin {
   const attachRoutes = (
     middlewares: { use: (handler: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => void },
@@ -107,10 +97,28 @@ function curiusPublicApiPlugin(): Plugin {
   ) => {
     middlewares.use((req, res, next) => {
       const urlStr = req.url || '/'
-      if (!urlStr.startsWith('/api/public')) return next()
+      if (!urlStr.startsWith('/api/')) return next()
 
       const parsedUrl = new URL(urlStr, 'http://localhost')
       const pathname = parsedUrl.pathname
+
+      const authMatch = pathname.match(/^\/api\/auth\/([A-Za-z0-9_-]+)\/?$/)
+      if (authMatch) {
+        void handleAuthEndpoint(req, res, authMatch[1])
+        return
+      }
+
+      if (pathname === '/api/admin/users' || pathname === '/api/admin/users/') {
+        void handleAdminUsersEndpoint(req, res)
+        return
+      }
+
+      if (pathname === '/api/workspace' || pathname === '/api/workspace/') {
+        void handleWorkspaceEndpoint(req, res)
+        return
+      }
+
+      if (!pathname.startsWith('/api/public')) return next()
 
       if (pathname === '/api/public-info' && req.method === 'GET') {
         const srv = getHttpServer()
@@ -153,38 +161,7 @@ function curiusPublicApiPlugin(): Plugin {
       }
 
       if (pathname === '/api/public/sync' && req.method === 'POST') {
-        void (async () => {
-          try {
-            const body = (await readJsonBody(req)) as {
-              tournamentCode?: string
-              tournament?: Record<string, unknown>
-            }
-            const payload = body?.tournament
-            const code = body?.tournamentCode || String(payload?.tournamentCode || '')
-            if (!code || !payload) {
-              return sendJson(res, 400, { ok: false, error: 'Missing tournamentCode or tournament payload' })
-            }
-            const result = await savePublicTournamentToDb(code, payload)
-            if (!result.ok) {
-              const status = result.provider === 'none' ? 503 : result.upstreamError ? 502 : 400
-              return sendJson(res, status, {
-                ok: false,
-                relay: true,
-                provider: result.provider,
-                error: result.error,
-              })
-            }
-            return sendJson(res, 200, {
-              ok: true,
-              relay: true,
-              tournamentCode: String(payload.tournamentCode || code).toUpperCase(),
-              provider: result.provider,
-              updatedAt: result.updatedAt,
-            })
-          } catch {
-            return sendJson(res, 400, { ok: false, error: 'Invalid JSON payload' })
-          }
-        })()
+        void handleProtectedPublicSync(req, res)
         return
       }
 

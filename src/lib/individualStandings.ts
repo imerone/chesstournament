@@ -585,8 +585,12 @@ export interface CategoryStandingsBundle {
   women: IndividualStanding[]
   womenCount: number
   menCount: number
+  unspecifiedCount: number
+  otherCount: number
+  categoriesVerified: boolean
   minFemaleParticipants: number
   femalePrizesAwarded: boolean
+  femalePrizesStatus: 'awarded' | 'not_awarded' | 'unverified'
   femalePrizeNotice: string | null
 }
 
@@ -635,11 +639,21 @@ export function splitCategoryStandings(
   const minFemale = categories?.minFemaleParticipantsForPrizes ?? 3
   const men = reindexStandings(overall.filter((s) => s.gender === 'male'))
   const women = reindexStandings(overall.filter((s) => s.gender === 'female'))
+  const unspecifiedCount = overall.filter((s) => s.gender === 'unspecified').length
+  const otherCount = overall.filter((s) => s.gender === 'other').length
+  const categoriesVerified = overall.length > 0 && unspecifiedCount === 0
   const femalePrizesAwarded = women.length >= minFemale
+  const femalePrizesStatus: CategoryStandingsBundle['femalePrizesStatus'] = femalePrizesAwarded
+    ? 'awarded'
+    : unspecifiedCount > 0
+      ? 'unverified'
+      : 'not_awarded'
 
   let femalePrizeNotice: string | null = null
-  if (!femalePrizesAwarded) {
+  if (femalePrizesStatus === 'not_awarded') {
     femalePrizeNotice = `Female prize places are NOT awarded under tournament regulations (${women.length} female participant(s); minimum ${minFemale} required).`
+  } else if (femalePrizesStatus === 'unverified') {
+    femalePrizeNotice = `Category verification pending: gender is unspecified for ${unspecifiedCount} of ${overall.length} participant(s). Female prize eligibility cannot be determined without verified participant records.`
   }
 
   return {
@@ -648,8 +662,12 @@ export function splitCategoryStandings(
     women,
     womenCount: women.length,
     menCount: men.length,
+    unspecifiedCount,
+    otherCount,
+    categoriesVerified,
     minFemaleParticipants: minFemale,
     femalePrizesAwarded,
+    femalePrizesStatus,
     femalePrizeNotice,
   }
 }

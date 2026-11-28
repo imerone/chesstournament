@@ -25,14 +25,14 @@ export const BUILT_IN_PRESETS: TournamentPreset[] = [
     id: 'presidents_cup_2026',
     name: "President's Cup — Narxoz University Chess Tournament 2026",
     description:
-      'Official Narxoz University 7-round Individual Swiss Blitz championship for first-year students with separate Men & Women prize classifications.',
+      'Official Narxoz University 7-round Individual Swiss Rapid championship for first-year students with separate Men & Women prize classifications.',
     isBuiltIn: true,
     tournamentType: 'individual',
     format: 'swiss',
     defaults: {
       name: "President's Cup — Narxoz University Chess Tournament 2026",
       description:
-        'Official university blitz championship among current first-year students. Winners determined separately among men and women (minimum 3 female participants required for female prizes).',
+        'Official university rapid championship among current first-year students. Winners determined separately among men and women (minimum 3 female participants required for female prizes).',
       date: '2026-11-29',
       venue: 'Narxoz University, Almaty, Zhandosova Street 55, Library, second floor',
       organization: 'School of Basic and Interdisciplinary Programs, Narxoz University',
@@ -67,7 +67,7 @@ export const BUILT_IN_PRESETS: TournamentPreset[] = [
           initialMinutes: 10,
           incrementSeconds: 0,
           label: '10 minutes per player (no increment)',
-          rulesStandard: 'FIDE Blitz Rules',
+          rulesStandard: 'FIDE Rapid Rules',
         },
         noShowThresholdMinutes: 10,
         officialPairingSoftware: 'Sevilla',
@@ -83,9 +83,9 @@ export const BUILT_IN_PRESETS: TournamentPreset[] = [
           {
             id: 'rounds-1-7',
             title: 'Rounds 1–7',
-            startTime: '11:10',
+            startTime: '11:15',
             endTime: '14:15',
-            description: '7-round Individual Swiss System (10+0 FIDE Blitz)',
+            description: '7-round Individual Swiss System (10+0 FIDE Rapid)',
           },
           {
             id: 'award-ceremony',
@@ -109,7 +109,7 @@ export const BUILT_IN_PRESETS: TournamentPreset[] = [
           eligibleAcademicYears: [1],
         },
         announcements: [
-          'FIDE Blitz Rules apply. No-show forfeit threshold: 10 minutes after round start.',
+          'FIDE Rapid Rules apply (10+0 per approved tournament regulations). No-show forfeit threshold: 10 minutes after round start.',
           'Winners are determined separately among men and women (min. 3 women required for female prizes).',
         ],
       },

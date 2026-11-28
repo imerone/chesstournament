@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { Eye, EyeOff, Lock, Mail, Moon, Sun } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { Eye, EyeOff, Lock, Moon, Sun, User } from 'lucide-react'
 import { useAuth } from '../../hooks/useAuth'
 import { useTranslation, type Language } from '../../i18n'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
@@ -12,38 +12,48 @@ const LANGUAGES: Array<{ code: Language; label: string }> = [
 ]
 
 export function LoginPage() {
-  const { login, currentUser } = useAuth()
+  const { login, currentUser, isInitialized, initSession, sessionError } = useAuth()
   const navigate = useNavigate()
   const { t, tr, language } = useTranslation()
   const theme = useWorkspaceStore((s) => s.theme)
   const toggleTheme = useWorkspaceStore((s) => s.toggleTheme)
   const setLanguage = useWorkspaceStore((s) => s.setLanguage)
 
-  const [email, setEmail] = useState('')
+  const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
 
   React.useEffect(() => {
-    if (currentUser) {
+    if (!isInitialized) {
+      void initSession()
+    }
+  }, [isInitialized, initSession])
+
+  React.useEffect(() => {
+    if (currentUser && currentUser.isActive !== false) {
       navigate('/')
     }
   }, [currentUser, navigate])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!email || !password) return
+    if (!username.trim() || !password) return
 
     setError(null)
     setIsLoading(true)
 
     try {
-      const res = await login(email, password)
+      const res = await login(username, password)
       if (res.success) {
         navigate('/')
-      } else {
+      } else if (res.errorCode === 'disabled') {
+        setError(t.v3.auth.accountDisabled)
+      } else if (res.errorCode === 'invalid') {
         setError(tr('auth.invalidCredentials'))
+      } else {
+        setError(res.error || tr('errors.unknownError'))
       }
     } catch {
       setError(tr('errors.unknownError'))
@@ -93,27 +103,32 @@ export function LoginPage() {
         </div>
 
         <form onSubmit={handleSubmit} className="auth-form">
-          {error && (
-            <div className="auth-error-banner" role="alert">
-              {error}
+          {(error || sessionError) && (
+            <div className="auth-error-banner" role="alert" data-testid="login-error-banner">
+              {error || sessionError}
             </div>
           )}
 
           <div className="form-group" style={{ marginBottom: 0 }}>
-            <label htmlFor="login-email" className="form-label">
-              {tr('auth.email')}
+            <label htmlFor="login-username" className="form-label">
+              {t.v3.auth.username}
             </label>
             <div className="auth-input-wrap">
-              <Mail size={15} className="auth-input-icon" />
+              <User size={15} className="auth-input-icon" />
               <input
-                id="login-email"
-                type="email"
+                id="login-username"
+                data-testid="login-username"
+                type="text"
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 required
                 autoFocus
                 className="form-input auth-input"
-                placeholder={t.v3.auth.emailPlaceholder}
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                placeholder={t.v3.auth.usernamePlaceholder}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
               />
             </div>
           </div>
@@ -126,7 +141,9 @@ export function LoginPage() {
               <Lock size={15} className="auth-input-icon" />
               <input
                 id="login-password"
+                data-testid="login-password"
                 type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
                 required
                 className="form-input auth-input auth-input-password"
                 placeholder={t.v3.auth.passwordPlaceholder}
@@ -149,11 +166,21 @@ export function LoginPage() {
           </button>
         </form>
 
-        <div className="auth-footer-link">
-          {tr('auth.noAccount')}{' '}
-          <Link to="/register" className="auth-link">
-            {tr('auth.register')}
-          </Link>
+        <div className="auth-footer-link" style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+          {(() => {
+            const email = 'qanatkenesov@gmail.com'
+            const parts = t.v3.auth.adminProvisionedNote.split(email)
+            if (parts.length !== 2) return t.v3.auth.adminProvisionedNote
+            return (
+              <>
+                {parts[0]}
+                <a href={`mailto:${email}`} className="auth-link">
+                  {email}
+                </a>
+                {parts[1]}
+              </>
+            )
+          })()}
         </div>
 
         <p className="auth-security-note">{t.v3.auth.securityFooter}</p>

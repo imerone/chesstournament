@@ -1117,13 +1117,17 @@ export class OfficialPdfGenerator {
     const bundle = splitCategoryStandings(overall, tournament.regulations?.categories)
 
     if (scope === 'women') {
-      if (!bundle.femalePrizesAwarded) {
+      if (bundle.femalePrizesStatus === 'not_awarded') {
         this.drawBanner(
           `${this.labels.femalePrizesOmitted} (${bundle.womenCount} / min ${bundle.minFemaleParticipants})`,
           'warn'
         )
+      } else if (bundle.femalePrizesStatus === 'unverified' && bundle.femalePrizeNotice) {
+        this.drawBanner(bundle.femalePrizeNotice, 'warn')
       }
-      this.renderStandingsTable(bundle.women)
+      if (bundle.women.length > 0) {
+        this.renderStandingsTable(bundle.women)
+      }
     } else if (scope === 'men') {
       this.renderStandingsTable(bundle.men)
     } else {
@@ -1181,15 +1185,23 @@ export class OfficialPdfGenerator {
       this.drawSectionHeading('2. Overall Standings', tournament)
       this.renderStandingsTable(bundle.overall)
 
-      this.drawSectionHeading("3. Men's & Women's Classifications", tournament)
-      this.renderStandingsTable(bundle.men)
-      if (!bundle.femalePrizesAwarded) {
-        this.drawBanner(
-          `${this.labels.femalePrizesOmitted} (${bundle.womenCount} / min ${bundle.minFemaleParticipants})`,
-          'warn'
-        )
+      if (bundle.men.length > 0 || bundle.women.length > 0) {
+        this.drawSectionHeading("3. Men's & Women's Classifications", tournament)
+        if (bundle.men.length > 0) {
+          this.renderStandingsTable(bundle.men)
+        }
+        if (bundle.femalePrizesStatus === 'not_awarded') {
+          this.drawBanner(
+            `${this.labels.femalePrizesOmitted} (${bundle.womenCount} / min ${bundle.minFemaleParticipants})`,
+            'warn'
+          )
+        } else if (bundle.femalePrizesStatus === 'unverified' && bundle.femalePrizeNotice) {
+          this.drawBanner(bundle.femalePrizeNotice, 'warn')
+        }
+        if (bundle.women.length > 0) {
+          this.renderStandingsTable(bundle.women)
+        }
       }
-      this.renderStandingsTable(bundle.women)
 
       // Top players tiebreak audit breakdown
       if (bundle.overall.length > 0) {
@@ -1454,7 +1466,7 @@ export class OfficialPdfGenerator {
       this.drawSignatureBlock(tournament)
     })
 
-    if (!bundle.femalePrizesAwarded) {
+    if (bundle.femalePrizesStatus === 'not_awarded') {
       this.doc.addPage()
       this.drawPageHeader(tournament, this.labels.titles.prize_certificates)
       this.drawBanner(

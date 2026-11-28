@@ -25,12 +25,16 @@ function contrastRatio(rgb1: [number, number, number], rgb2: [number, number, nu
   return (lighter + 0.05) / (darker + 0.05)
 }
 
-async function loginAsAdmin(page: Page) {
+async function loginWithCredentials(page: Page, username: string, password: string) {
   await page.goto('/login')
-  await page.fill('#login-email', 'admin@curius.lol')
-  await page.fill('#login-password', 'curius2024')
+  await page.fill('#login-username', username)
+  await page.fill('#login-password', password)
   await page.click('.auth-submit-btn')
   await expect(page).not.toHaveURL(/\/login$/)
+}
+
+async function loginAsAdmin(page: Page) {
+  await loginWithCredentials(page, 'admin', 'curius2024')
 }
 
 async function readDownloadedPdfHeader(downloadPath: string): Promise<string> {
@@ -40,13 +44,29 @@ async function readDownloadedPdfHeader(downloadPath: string): Promise<string> {
 }
 
 test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
-  test('1. Login themes (Light & Dark), contrast, persistence, zero-reload i18n, and registration/login', async ({ page }) => {
+  test('1. Login themes (Light & Dark), contrast, persistence, zero-reload i18n, public signup disabled & route protection', async ({ page, request }) => {
     const errors: string[] = []
     page.on('pageerror', (err) => errors.push(err.message))
 
+    // Unauthenticated users cannot access private pages or private APIs
+    for (const privRoute of ['/', '/tournaments', '/admin', '/standings-window']) {
+      await page.goto(privRoute)
+      await expect(page).toHaveURL(/\/login$/)
+    }
+
+    for (const privEndpoint of ['/api/admin/users', '/api/workspace']) {
+      const apiResp = await request.get(privEndpoint)
+      expect(apiResp.status()).toBe(401)
+    }
+    const unauthSyncResp = await request.post('/api/public/sync', {
+      data: { tournamentCode: 'UNAUTH1', tournament: { tournamentCode: 'UNAUTH1', tournamentName: 'X', players: [] } },
+    })
+    expect(unauthSyncResp.status()).toBe(401)
+
     await page.goto('/login')
-    await expect(page.locator('#login-email')).toBeVisible()
+    await expect(page.locator('#login-username')).toBeVisible()
     await expect(page.locator('#login-password')).toBeVisible()
+    await expect(page.locator('a[href="/register"]')).toHaveCount(0)
 
     // Inject navigation marker to ensure switching theme or language never performs a hard reload
     await page.evaluate(() => {
@@ -66,8 +86,8 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     const lightContrast = await page.evaluate(() => {
       const card = document.querySelector('.auth-card') as HTMLElement
       const title = document.querySelector('.auth-title') as HTMLElement
-      const input = document.querySelector('#login-email') as HTMLElement
-      const label = document.querySelector('label[for="login-email"]') as HTMLElement
+      const input = document.querySelector('#login-username') as HTMLElement
+      const label = document.querySelector('label[for="login-username"]') as HTMLElement
       return {
         cardBg: getComputedStyle(card).backgroundColor,
         titleColor: getComputedStyle(title).color,
@@ -101,20 +121,22 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await page.getByTestId('lang-en').click()
     expect(await page.evaluate(() => (window as any).__langMarker)).toBe('alive')
 
-    // Register a new user account cleanly then log back in as admin
+    // Public registration MUST be disabled both on UI routes and API
     await page.goto('/register')
-    await page.fill('#reg-name', 'Arbiter Tester')
-    await page.fill('#reg-email', 'arbiter.e2e@curius.lol')
-    await page.locator('input[type="password"]').first().fill('ChessTest2026!')
-    await page.locator('input[type="password"]').nth(1).fill('ChessTest2026!')
-    await page.click('.auth-submit-btn')
-    await expect(page).not.toHaveURL(/\/register$/)
-
-    // Logout via sidebar button & sign in with seeded Admin account
-    await page.locator('aside button:has(svg.lucide-log-out)').click()
+    await expect(page.getByTestId('registration-disabled-card')).toBeVisible()
+    await expect(page.locator('input[type="password"]')).toHaveCount(0)
+    const regApiResp = await request.post('/api/auth/register', {
+      data: { username: 'hacker', password: 'Password123!' },
+    })
+    expect(regApiResp.status()).toBe(403)
+    await page.getByTestId('back-to-login-link').click()
     await expect(page).toHaveURL(/\/login$/)
+
+    // Sign in with Admin account and verify clean logout
     await loginAsAdmin(page)
     await expect(page.locator('aside')).toBeVisible()
+    await page.locator('aside button:has(svg.lucide-log-out)').click()
+    await expect(page).toHaveURL(/\/login$/)
     expect(errors).toEqual([])
   })
 
@@ -123,6 +145,7 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     page.on('pageerror', (err) => errors.push(err.message))
 
     await loginAsAdmin(page)
+    await resetE2EWorkspace(page)
 
     // Verify simplified Global Navigation (Home, Tournaments, Teams, Players, Administration)
     const asideText = await page.locator('aside').innerText()
@@ -167,7 +190,7 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     // Should enter tournament workspace immediately
     await expect(page).toHaveURL(/\/tournament\/dashboard/)
     await expect(page.locator('aside nav')).toContainText('Overview')
-    const tId = await page.evaluate(() => localStorage.getItem('curius-active-workspace'))
+    const tId = await page.locator('main.page-container').getAttribute('data-active-tournament-id')
     expect(tId).toBeTruthy()
 
     // Assert Simplified Tournament Navigation (NO Registration, NO Arbiter tab, ONLY 2 Live Windows)
@@ -316,7 +339,7 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await teamCheckboxes.nth(1).check()
     await page.getByTestId('wizard-submit-btn').click()
 
-    const teamTid = await page.evaluate(() => localStorage.getItem('curius-active-workspace'))
+    const teamTid = await page.locator('main.page-container').getAttribute('data-active-tournament-id')
     expect(teamTid).toBeTruthy()
     await page.locator('aside nav a[href="/tournament/rounds"]').click()
     await page.getByRole('button', { name: /Generate Schedule/i }).click()
@@ -353,11 +376,42 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     expect(errors).toEqual([])
   })
 
+  async function resetE2EWorkspace(page: import('@playwright/test').Page) {
+    await page.evaluate(async () => {
+      await fetch('/api/workspace', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspace: {
+            _version: 3,
+            globalTeams: [],
+            globalPlayers: [],
+            globalParticipants: [],
+            savedTemplates: [],
+            auditLog: [],
+            workspaces: [],
+          },
+        }),
+      })
+      for (const k of Object.keys(localStorage)) {
+        if (
+          k.startsWith('curius-workspace-state') ||
+          k.startsWith('curius-active-workspace') ||
+          k.startsWith('curius-ws-dirty')
+        ) {
+          localStorage.removeItem(k)
+        }
+      }
+    })
+  }
+
   test('3. Bulk Add Players (Method A + B, edit, duplicate check, import) & Bulk Add Teams + Detail Views', async ({ page }) => {
     const errors: string[] = []
     page.on('pageerror', (err) => errors.push(err.message))
 
     await loginAsAdmin(page)
+    await resetE2EWorkspace(page)
 
     // Bulk Add Players on /players
     await page.goto('/players')
@@ -556,18 +610,8 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     // Verify top header compact metadata shows tournament info
     await expect(page.locator('.app-header')).toContainText('QR & Spectator Swiss Audit')
 
-    // Read tournament ID from persisted workspace state
-    const tId = await page.evaluate(() => {
-      const raw = localStorage.getItem('curius-workspace-state')
-      if (!raw) return ''
-      const parsed = JSON.parse(raw)
-      return (
-        parsed.workspaces?.find((w: { tournament?: { name?: string; id?: string } }) => w.tournament?.name === 'QR & Spectator Swiss Audit')
-          ?.tournament?.id ||
-        parsed.activeWorkspaceId ||
-        ''
-      )
-    })
+    // Read active tournament ID cleanly from the protected main layout container
+    const tId = (await page.locator('main.page-container').getAttribute('data-active-tournament-id')) || ''
     expect(tId).toBeTruthy()
 
     // Go to Rounds, generate Round 1, enter results including UNPLAYED on Board 3
@@ -756,6 +800,251 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     }
 
     await phoneContext.close()
+    expect(errors).toEqual([])
+  })
+
+  test('6. Main header, Live tournament window & compact QR panel stay aligned with zero overflow across desktop, tablet & mobile', async ({
+    page,
+  }) => {
+    const errors: string[] = []
+    page.on('pageerror', (err) => errors.push(err.message))
+
+    await loginAsAdmin(page)
+    await resetE2EWorkspace(page)
+
+    // Create a tournament with full Narxoz metadata (university/org, venue, date) to stress-test header fitting
+    await page.goto('/tournaments')
+    await page.getByTestId('create-tournament-btn').click()
+    await page.getByTestId('wizard-template-narxoz').click()
+    const longTitle = 'Narxoz President Cup International Championship 2026'
+    await page.fill('#wizard-name', longTitle)
+    await page.getByTestId('wizard-submit-btn').click()
+    await expect(page).toHaveURL(/\/tournament\/dashboard/)
+    await expect(page.locator('.app-header')).toContainText(longTitle)
+    const tournamentId =
+      (await page.locator('main.page-container').getAttribute('data-active-tournament-id')) || ''
+    expect(tournamentId).toBeTruthy()
+
+    // Check compact QR banner on Dashboard (<= 112px visual SVG on desktop, 0 overflow)
+    const dashQrBox = await page.getByTestId('qr-code-svg').boundingBox()
+    expect(dashQrBox).toBeTruthy()
+    expect(dashQrBox!.width).toBeLessThanOrEqual(112)
+
+    // Desktop & narrow-desktop checks for main app header (no duplicate tournament title inside header, fits width)
+    for (const vp of [
+      { width: 1440, height: 900 },
+      { width: 1024, height: 768 },
+    ]) {
+      await page.setViewportSize(vp)
+      const metrics = await page.evaluate(() => {
+        const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth
+        const header = document.querySelector('.app-header') as HTMLElement | null
+        const headerRect = header?.getBoundingClientRect()
+        const rightControls = document.querySelector('.app-header .header-right')?.getBoundingClientRect()
+        return {
+          overflow,
+          headerRight: headerRect?.right ?? 0,
+          controlsRight: rightControls?.right ?? 0,
+          innerWidth: window.innerWidth,
+        }
+      })
+      expect(metrics.overflow, `Desktop ${vp.width} overflow`).toBeLessThanOrEqual(2)
+      expect(metrics.headerRight).toBeLessThanOrEqual(metrics.innerWidth + 1)
+      expect(metrics.controlsRight).toBeLessThanOrEqual(metrics.innerWidth + 1)
+      const headerText = await page.locator('.app-header').innerText()
+      const occurrences = headerText.split(longTitle).length - 1
+      expect(occurrences).toBe(1)
+    }
+
+    // Tablet & Mobile header checks (768px down to 320px) across dashboard, rounds, standings
+    for (const vp of [
+      { width: 768, height: 1024 },
+      { width: 390, height: 844 },
+      { width: 320, height: 568 },
+    ]) {
+      await page.setViewportSize(vp)
+      for (const route of ['/tournament/dashboard', '/tournament/rounds', '/tournament/standings']) {
+        await page.goto(route)
+        await expect(page.getByTestId('mobile-app-header')).toBeVisible()
+        await expect(page.getByTestId('mobile-header-meta')).toContainText('Narxoz University')
+        const mobileMetrics = await page.evaluate(() => {
+          const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth
+          const header = document.querySelector('[data-testid="mobile-app-header"]') as HTMLElement | null
+          const rect = header?.getBoundingClientRect()
+          return {
+            overflow,
+            hasHeader: Boolean(header),
+            headerRight: rect?.right ?? 0,
+            innerWidth: window.innerWidth,
+          }
+        })
+        expect(mobileMetrics.hasHeader).toBe(true)
+        expect(mobileMetrics.overflow, `Mobile ${vp.width} on ${route}`).toBeLessThanOrEqual(2)
+        expect(mobileMetrics.headerRight).toBeLessThanOrEqual(mobileMetrics.innerWidth + 1)
+      }
+    }
+
+    // Check Live Tournament Window (/standings-window & /round-window) on Desktop, Tablet, 390px & 320px Mobile
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`/standings-window?tournamentId=${encodeURIComponent(tournamentId)}`)
+    await expect(page.getByTestId('live-window-header')).toBeVisible()
+    const desktopLiveQrBox = await page.getByTestId('qr-code-svg').boundingBox()
+    expect(desktopLiveQrBox).toBeTruthy()
+    expect(desktopLiveQrBox!.width).toBeLessThanOrEqual(148)
+
+    for (const url of [
+      `/standings-window?tournamentId=${encodeURIComponent(tournamentId)}`,
+      `/round-window?tournamentId=${encodeURIComponent(tournamentId)}`,
+    ]) {
+      await page.goto(url)
+      await expect(page.getByTestId('live-window-header')).toBeVisible()
+      for (const vp of [
+        { width: 1440, height: 900 },
+        { width: 1024, height: 768 },
+        { width: 768, height: 1024 },
+        { width: 390, height: 844 },
+        { width: 320, height: 568 },
+      ]) {
+        await page.setViewportSize(vp)
+        const liveMetrics = await page.evaluate(() => {
+          const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth
+          const header = document.querySelector('[data-testid="live-window-header"]') as HTMLElement | null
+          const headerRect = header?.getBoundingClientRect()
+          const controls = header?.querySelector('.live-hall-controls')?.getBoundingClientRect()
+          const qrCard = document.querySelector('[data-testid="live-qr-card"]') as HTMLElement | null
+          const qrRect = qrCard?.getBoundingClientRect()
+          return {
+            overflow,
+            headerRight: headerRect?.right ?? 0,
+            controlsRight: controls?.right ?? 0,
+            qrRight: qrRect?.right ?? 0,
+            innerWidth: window.innerWidth,
+          }
+        })
+        expect(liveMetrics.overflow, `Live ${url} @ ${vp.width}`).toBeLessThanOrEqual(2)
+        expect(liveMetrics.headerRight).toBeLessThanOrEqual(liveMetrics.innerWidth + 1)
+        expect(liveMetrics.controlsRight).toBeLessThanOrEqual(liveMetrics.innerWidth + 1)
+        expect(liveMetrics.qrRight).toBeLessThanOrEqual(liveMetrics.innerWidth + 1)
+      }
+    }
+
+    // Verify RU & KZ switching inside live window on mobile doesn't cause overflow
+    await page.setViewportSize({ width: 360, height: 780 })
+    for (const langBtn of ['live-lang-ru', 'live-lang-kz', 'live-lang-en'] as const) {
+      await page.getByTestId(langBtn).click()
+      const langOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      )
+      expect(langOverflow, `Live lang ${langBtn} @ 360px`).toBeLessThanOrEqual(2)
+    }
+
+    expect(errors).toEqual([])
+  })
+
+  test('5. Admin provisions unique users, enforces per-user tournament isolation, and revokes access when disabled', async ({
+    page,
+  }) => {
+    const errors: string[] = []
+    page.on('pageerror', (err) => errors.push(err.message))
+    const suffix = Date.now().toString(36)
+    const userA = `e2e_org_a_${suffix}`
+    const userB = `e2e_org_b_${suffix}`
+    const passA = 'OrgAlpha!2026'
+    const passB = 'OrgBeta!2026'
+
+    // 1. Admin creates two accounts with unique usernames & passwords
+    await loginAsAdmin(page)
+    await page.goto('/admin/users')
+    await expect(page.getByTestId('admin-users-table')).toBeVisible()
+
+    for (const [uname, fullName, pw] of [
+      [userA, 'Organizer Alpha', passA],
+      [userB, 'Organizer Beta', passB],
+    ]) {
+      await page.getByTestId('open-create-user-btn').click()
+      await expect(page.getByTestId('create-user-modal')).toBeVisible()
+      await page.fill('#create-user-username', uname)
+      await page.fill('#create-user-name', fullName)
+      await page.fill('#create-user-password', pw)
+      await page.getByTestId('create-user-submit-btn').click()
+      await expect(page.getByTestId('created-credentials-banner')).toContainText(uname)
+      await expect(page.getByTestId(`user-row-${uname}`)).toBeVisible()
+    }
+
+    // 2. Log out and verify localStorage session forgery CANNOT bypass server auth
+    await page.locator('aside button:has(svg.lucide-log-out)').click()
+    await expect(page).toHaveURL(/\/login$/)
+    await page.evaluate(() => {
+      localStorage.setItem('curius_session', JSON.stringify({ id: 'forged', role: 'admin', name: 'Fake' }))
+    })
+    await page.goto('/admin')
+    await expect(page).toHaveURL(/\/login$/)
+
+    // 3. Log in as User A -> verify non-admin cannot enter /admin & create User A tournament
+    await loginWithCredentials(page, userA, passA)
+    await expect(page.locator('aside')).not.toContainText('Administration')
+    await page.goto('/admin')
+    await expect(page).toHaveURL(/\/$/)
+
+    const userAAdminApiStatus = await page.evaluate(async () => {
+      const r = await fetch('/api/admin/users', { credentials: 'same-origin' })
+      return r.status
+    })
+    expect(userAAdminApiStatus).toBe(403)
+
+    await page.goto('/tournaments')
+    await page.getByTestId('create-tournament-btn').click()
+    await page.fill('#wizard-name', `Isolated Alpha Open ${suffix}`)
+    await page.getByTestId('wizard-submit-btn').click()
+    await expect(page.locator('.app-header')).toContainText(`Isolated Alpha Open ${suffix}`)
+    const alphaTournamentId =
+      (await page.locator('main.page-container').getAttribute('data-active-tournament-id')) || ''
+    expect(alphaTournamentId).toBeTruthy()
+
+    // Allow debounced PUT /api/workspace to settle cleanly
+    await page.waitForTimeout(350)
+
+    // 4. Log in as User B in same browser -> MUST NOT see User A's tournament anywhere!
+    await page.locator('aside button:has(svg.lucide-log-out)').click()
+    await expect(page).toHaveURL(/\/login$/)
+    await loginWithCredentials(page, userB, passB)
+
+    await page.goto('/tournaments')
+    await expect(page.locator('body')).not.toContainText(`Isolated Alpha Open ${suffix}`)
+
+    const userBWsCheck = await page.evaluate(async () => {
+      const r = await fetch('/api/workspace', { credentials: 'same-origin' })
+      return r.json()
+    })
+    expect(userBWsCheck.ok).toBe(true)
+    expect(userBWsCheck.workspace.workspaces).toHaveLength(0)
+
+    // User B opening User A's live hall window URL gets empty screen with zero leak
+    await page.goto(`/standings-window?tournamentId=${encodeURIComponent(alphaTournamentId)}`)
+    await expect(page.getByTestId('live-window-empty')).toBeVisible()
+
+    // User B can create their own tournament cleanly
+    await page.goto('/tournaments')
+    await page.getByTestId('create-tournament-btn').click()
+    await page.fill('#wizard-name', `Isolated Beta Cup ${suffix}`)
+    await page.getByTestId('wizard-submit-btn').click()
+    await expect(page.locator('.app-header')).toContainText(`Isolated Beta Cup ${suffix}`)
+
+    // 5. Admin disables User B -> User B is blocked from signing in immediately
+    await page.locator('aside button:has(svg.lucide-log-out)').click()
+    await loginAsAdmin(page)
+    await page.goto('/admin/users')
+    await page.getByTestId(`toggle-active-${userB}`).click()
+    await expect(page.getByTestId(`user-row-${userB}`)).toContainText('Disabled')
+
+    await page.locator('aside button:has(svg.lucide-log-out)').click()
+    await page.goto('/login')
+    await page.fill('#login-username', userB)
+    await page.fill('#login-password', passB)
+    await page.click('.auth-submit-btn')
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(page.getByTestId('login-error-banner')).toContainText(/disabled/i)
+
     expect(errors).toEqual([])
   })
 })

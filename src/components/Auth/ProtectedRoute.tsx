@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useAuth } from '../../hooks/useAuth'
 
@@ -7,10 +8,15 @@ interface ProtectedRouteProps {
 }
 
 export function ProtectedRoute({ children, adminOnly = false }: ProtectedRouteProps) {
-  const { currentUser, isInitialized, isAdmin } = useAuth()
+  const { currentUser, isInitialized, isAdmin, initSession } = useAuth()
+
+  useEffect(() => {
+    if (!isInitialized) {
+      void initSession()
+    }
+  }, [isInitialized, initSession])
 
   if (!isInitialized) {
-    // Show a premium loading container matching the dark deep space theme
     return (
       <div style={{
         display: 'flex',
@@ -35,7 +41,7 @@ export function ProtectedRoute({ children, adminOnly = false }: ProtectedRoutePr
     )
   }
 
-  if (!currentUser) {
+  if (!currentUser || currentUser.isActive === false) {
     return <Navigate to="/login" replace />
   }
 

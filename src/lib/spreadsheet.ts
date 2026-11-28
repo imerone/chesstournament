@@ -347,8 +347,8 @@ export function inferColumnMapping(headers: string[]): Record<number, Registrati
 export function parseExplicitGender(raw: string): GenderCategory {
   const v = (raw || '').toLowerCase().trim()
   if (!v) return 'unspecified'
-  if (/^(m|male|man|men|муж|мужской|мужчина|ер|еркек|ерлер)$/.test(v)) return 'male'
-  if (/^(f|female|woman|women|жен|женский|женщина|әйел|қыздар|қыз)$/.test(v)) return 'female'
+  if (/^(m|male|man|men|м|м\.|муж|муж\.|мужской|мужчина|мужчины|ер|еркек|ерлер)$/.test(v)) return 'male'
+  if (/^(f|female|woman|women|ж|ж\.|жен|жен\.|женский|женщина|женщины|әйел|әйелдер|қыздар|қыз)$/.test(v)) return 'female'
   if (/^(other|non-binary|другое|басқа)$/.test(v)) return 'other'
   return 'unspecified'
 }

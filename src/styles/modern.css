@@ -192,6 +192,8 @@ body {
 
 #root {
     min-height: 100vh;
+    min-width: 0;
+    max-width: 100%;
 }
 
 /* Hide scrollbars */
@@ -211,6 +213,8 @@ body {
 .app-container {
     display: flex;
     min-height: 100vh;
+    min-width: 0;
+    max-width: 100%;
     background-color: var(--bg-page);
 }
 
@@ -378,6 +382,8 @@ body {
     /* Narrowed to 200px */
     transition: margin-left 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     min-height: 100vh;
+    min-width: 0;
+    max-width: 100%;
     display: flex;
     flex-direction: column;
 }
@@ -388,36 +394,231 @@ body {
 
 /* Header */
 .app-header {
-    height: 52px;
-    /* 52px height */
+    min-height: 52px;
     background-color: var(--glass-bg);
     backdrop-filter: blur(20px);
     -webkit-backdrop-filter: blur(20px);
     border-bottom: 1px solid var(--border-light);
-    padding: 0 24px;
+    padding: 6px 18px;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 12px;
     position: sticky;
     top: 0;
     z-index: 40;
+    max-width: 100%;
+    min-width: 0;
 }
 
-.header-left,
+.header-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1 1 0%;
+    min-width: 0;
+    overflow: hidden;
+}
+
 .header-right {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
+    flex-shrink: 0;
+}
+
+.header-tournament-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 0%;
+    padding: 4px 10px;
+    border-radius: 10px;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    font-size: 12px;
+    overflow: hidden;
+}
+
+.header-format-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    flex-shrink: 0;
+    line-height: 1.2;
+}
+
+.header-tournament-title {
+    font-weight: 700;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 60px;
+    flex: 0 1 auto;
+}
+
+.header-meta-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    min-width: 0;
+    max-width: 155px;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.header-meta-chip > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.header-meta-date {
+    max-width: none;
+    flex-shrink: 0;
+}
+
+.header-status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: capitalize;
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 2px 8px;
+    border-radius: 999px;
+    margin-left: auto;
+}
+
+.lang-switcher-group {
+    display: inline-flex;
+    align-items: center;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    border-radius: 9px;
+    padding: 2px;
+    gap: 2px;
+    flex-shrink: 0;
+}
+
+.lang-switcher-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    border-radius: 7px;
+    height: 26px;
+    min-width: 28px;
+    padding: 0 7px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    line-height: 1;
+    transition: all 0.16s ease;
+}
+
+.lang-switcher-btn:hover {
+    color: var(--text-primary);
+}
+
+.lang-switcher-btn.active {
+    background-color: var(--brand-violet);
+    color: #ffffff;
+}
+
+/* Mobile Header */
+.mobile-app-header {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    width: 100%;
+    max-width: 100vw;
+    background: var(--bg-surface);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border-bottom: 1px solid var(--border-color);
+    box-sizing: border-box;
+}
+
+.mobile-header-top {
+    height: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 10px;
+    min-width: 0;
+}
+
+.mobile-header-brand {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1 1 0%;
+    min-width: 0;
+}
+
+.mobile-header-logo {
+    width: 26px;
+    height: 26px;
+    object-fit: contain;
+    background: var(--bg-surface);
+    flex-shrink: 0;
+}
+
+.mobile-header-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+.mobile-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.mobile-icon-btn {
+    width: 28px !important;
+    height: 28px !important;
+    min-height: 28px !important;
+    padding: 0 !important;
+}
+
+.mobile-header-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    padding: 5px 10px 6px;
+    border-top: 1px solid var(--border-light);
+    background-color: var(--bg-elevated);
+    font-size: 11px;
+    min-width: 0;
 }
 
 /* Page Container */
 .page-container {
     flex: 1;
-    padding: 32px;
-    /* Increased to 32px for spacing */
+    padding: 28px;
     max-width: 1400px;
     margin: 0 auto;
     width: 100%;
+    min-width: 0;
 }
 
 /* ============================================================================
@@ -1237,15 +1438,28 @@ body {
 /* Workspace Tabs */
 .workspace-tabs {
     display: flex;
-    gap: 3px;
+    gap: 4px;
     padding: 3px;
     background-color: var(--bg-elevated);
     border-radius: 10px;
     box-shadow: var(--shadow-xs);
+    max-width: 340px;
+    overflow-x: auto;
+    flex-shrink: 1;
+    min-width: 0;
+}
+
+.workspace-tab-item {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    min-width: 0;
 }
 
 .workspace-tab {
-    padding: 6px 12px;
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 10px;
     border-radius: 7px;
     font-size: 12px;
     font-weight: 600;
@@ -1255,6 +1469,25 @@ body {
     cursor: pointer;
     transition: all 0.2s ease;
     white-space: nowrap;
+    max-width: 185px;
+    overflow: hidden;
+}
+
+.workspace-tab-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.workspace-tab-close {
+    margin-left: 2px;
+    padding: 3px;
+    background: none;
+    border: none;
+    cursor: pointer;
+    color: var(--text-tertiary);
+    display: flex;
+    align-items: center;
 }
 
 .workspace-tab:hover {
@@ -1713,10 +1946,51 @@ body {
     gap: 8px;
 }
 
+@media (max-width: 1180px) {
+    .app-header {
+        flex-wrap: wrap;
+        padding: 6px 14px;
+        gap: 6px 10px;
+    }
+
+    .header-left {
+        flex: 1 1 380px;
+        flex-wrap: wrap;
+    }
+
+    .header-tournament-bar {
+        flex-wrap: wrap;
+        gap: 4px 10px;
+        padding: 4px 8px;
+    }
+
+    .header-meta-chip {
+        max-width: 180px;
+    }
+}
+
 @media (max-width: 480px) {
     .app-header {
-        height: 44px;
-        padding: 0 10px;
+        min-height: 44px;
+        padding: 4px 10px;
+    }
+
+    .mobile-header-top {
+        padding: 0 8px;
+        gap: 6px;
+    }
+
+    .lang-switcher-btn {
+        min-width: 24px;
+        height: 24px;
+        padding: 0 5px;
+        font-size: 10px;
+    }
+
+    .mobile-icon-btn {
+        width: 26px !important;
+        height: 26px !important;
+        min-height: 26px !important;
     }
 
     .page-container {
@@ -1936,56 +2210,345 @@ body {
     color: var(--error);
 }
 
-@media (max-width: 1140px) {
+@media (max-width: 960px) {
     .header-meta-secondary {
         display: none;
     }
 }
 
-@media (max-width: 760px) {
-    .header-meta-pill {
-        display: none !important;
-    }
+/* ============================================================================
+   LIVE TOURNAMENT HALL WINDOW & COMPACT QR PANEL
+   ============================================================================ */
+
+.live-hall-shell {
+    min-height: 100vh;
+    width: 100%;
+    max-width: 1600px;
+    margin: 0 auto;
+    padding: 14px 20px;
+    background-color: var(--bg-page);
+    color: var(--text-primary);
+    display: flex;
+    flex-direction: column;
 }
 
-/* Live Standings / Hall 72% Table + 28% QR Side-by-Side Layout */
+.live-hall-header {
+    width: 100%;
+    max-width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 16px;
+    border-radius: 14px;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-color);
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+    gap: 12px 18px;
+    flex-wrap: wrap;
+}
+
+.live-hall-identity {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    flex: 1 1 320px;
+}
+
+.live-hall-logo-box {
+    width: 44px;
+    height: 44px;
+    padding: 3px;
+    background: var(--bg-surface);
+    overflow: hidden;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.live-hall-title-block {
+    min-width: 0;
+    flex: 1;
+}
+
+.live-hall-eyebrow-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.live-hall-eyebrow {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.live-hall-live-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+}
+
+.live-hall-title {
+    font-size: clamp(16px, 1.7vw, 23px);
+    font-weight: 800;
+    margin: 2px 0 5px;
+    color: var(--text-primary);
+    line-height: 1.18;
+    overflow-wrap: anywhere;
+}
+
+.live-hall-meta-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px 10px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.live-hall-round-chip {
+    display: inline-flex;
+    align-items: center;
+    font-weight: 800;
+    font-size: 11.5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+}
+
+.live-hall-meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    white-space: nowrap;
+}
+
+.live-hall-meta-venue > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 240px;
+}
+
+.live-hall-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex: 0 1 auto;
+    max-width: 100%;
+    justify-content: flex-end;
+}
+
+.live-hall-nav-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background-color: var(--bg-elevated);
+    border-radius: 10px;
+    padding: 3px;
+    border: 1px solid var(--border-color);
+    max-width: 100%;
+}
+
+.live-hall-nav-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 6px 10px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.18s ease;
+    white-space: nowrap;
+}
+
+.live-hall-nav-btn:hover {
+    color: var(--text-primary);
+}
+
+.live-hall-utils {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-width: 100%;
+}
+
+.live-hall-refresh-select {
+    width: auto !important;
+    min-height: 30px;
+    padding: 4px 8px !important;
+    font-size: 12px !important;
+}
+
+.live-hall-icon-btn {
+    width: 30px !important;
+    height: 30px !important;
+    min-height: 30px !important;
+    padding: 0 !important;
+}
+
+/* Live Standings / Hall 74% Table + 26% Compact QR Side-by-Side Layout */
 .live-hall-split-grid {
     display: grid;
-    grid-template-columns: minmax(0, 72fr) minmax(0, 28fr);
-    gap: 20px;
+    grid-template-columns: minmax(0, 74fr) minmax(0, 26fr);
+    gap: 18px;
     align-items: start;
+    width: 100%;
+    max-width: 100%;
 }
 
 .live-hall-main-col {
     min-width: 0;
+    max-width: 100%;
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 16px;
 }
 
 .live-hall-qr-aside {
     min-width: 0;
+    max-width: 100%;
     position: sticky;
-    top: 16px;
+    top: 14px;
 }
 
 .live-hall-categories-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
+    gap: 14px;
+}
+
+/* Compact QR Share Panel Actions */
+.qr-share-card {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+}
+
+.qr-action-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+    width: 100%;
+}
+
+.qr-action-btn {
+    justify-content: center;
+    padding: 5px 6px !important;
+    min-height: 30px !important;
+    font-size: 11px !important;
+    gap: 4px !important;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.qr-banner-layout {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.qr-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+    max-width: 100%;
 }
 
 @media (max-width: 960px) {
     .live-hall-split-grid {
         grid-template-columns: 1fr;
     }
+
     .live-hall-qr-aside {
         position: static;
+    }
+
+    .live-hall-controls {
+        width: 100%;
+        justify-content: space-between;
     }
 }
 
 @media (max-width: 680px) {
+    .live-hall-shell {
+        padding: 10px 10px;
+    }
+
+    .live-hall-header {
+        padding: 10px 12px;
+        gap: 10px;
+    }
+
+    .live-hall-logo-box {
+        width: 36px;
+        height: 36px;
+    }
+
+    .live-hall-identity {
+        flex: 1 1 100%;
+    }
+
+    .live-hall-meta-venue > span {
+        max-width: 170px;
+    }
+
+    .live-hall-controls {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+    }
+
+    .live-hall-nav-tabs {
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .live-hall-nav-btn {
+        white-space: normal;
+        text-align: center;
+        line-height: 1.2;
+        padding: 6px 6px;
+        font-size: 11px;
+    }
+
+    .live-hall-utils {
+        width: 100%;
+        justify-content: space-between;
+    }
+
     .live-hall-categories-grid {
         grid-template-columns: 1fr;
+    }
+
+    .qr-banner-actions {
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }

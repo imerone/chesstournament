@@ -1,36 +1,49 @@
 // ============================================================================
-// CURIUS v3.1 — SIMPLIFIED THREE-OPTION PDF REPORT GENERATOR
+// CURIUS OFFICIAL PDF REPORT GENERATOR (Reference-Matched Editorial Design)
 // ============================================================================
-// Provides ONLY 3 clear institutional / application PDF workflows:
-//   A. Narxoz University Official Report (Cover, Rules, Standings, Categories, Protocols, Approval)
-//   B. Curius Application Report (Summary, Participants, Standings, Rounds, Statistics)
-//   C. Printable Tables & One-Page A4 Round Pairing Sheets
-// 100% localized in EN, RU, and KZ using embedded DejaVu Cyrillic Extended fonts.
+// Reproduces the official Narxoz Chess Tournament Report publication standard:
+//   - A4 portrait, 12.7 mm margins (184.6 mm content grid)
+//   - DejaVuSerif editorial typography + DejaVuSans support across EN / RU / KZ
+//   - Cover Page: Official Narxoz University logo on left for narxoz_official,
+//     or Curius branding for standalone Curius application reports
+//   - Regulations & Schedule page, Detailed Overall & Category Standings,
+//     Statistical Summary + Round Breakdown, Dedicated Page Per Round, and
+//     Official Signature / Approval Page
 // ============================================================================
 
 import { jsPDF } from 'jspdf'
 import autoTable, { type UserOptions } from 'jspdf-autotable'
-import type {
-  GameResult,
-  GenderCategory,
-  Participant,
-  Player,
-  Round,
-  Team,
-  Tournament,
-  TournamentFormat,
-} from '../types'
+import type { Participant, Player, Round, Team, Tournament } from '../types'
 import { getTranslationsForLanguage, type Language } from '../i18n'
-import { fontData } from './fonts'
 import { getBrandingConfig, loadBrandingLogoDataUrl, resolveBrandingTemplate } from './branding'
 import { calculateIndividualTournamentStandings, splitCategoryStandings } from './individualStandings'
 import {
+  calculateIndividualStandings,
   calculateKnockoutStandings,
   calculateMatchScore,
   calculateSwissTeamStandings,
   calculateTeamStandings,
 } from './standings'
 import { computeTournamentAnalytics } from './analytics'
+import { detectScheduleConflicts } from './schedule'
+import {
+  countCompletedRounds,
+  drawScaledLogo,
+  fmtDecimalScore,
+  fmtFormatLabel,
+  fmtGameResultLabel,
+  fmtGenderAbbr,
+  fmtGenderLabel,
+  fmtReportDate,
+  fmtScheduleEventText,
+  fmtTiebreakLabel,
+  fmtTimeControlLabel,
+  getPdfColorScheme,
+  isTournamentFinalized,
+  REF_A4,
+  registerEditorialFonts,
+  type PdfColorScheme,
+} from './pdfReportTheme'
 
 export type V3ReportKind =
   | 'narxoz_official'
@@ -41,228 +54,184 @@ export type V3ReportKind =
 export interface V3ReportOptions {
   language?: Language
   roundIndex?: number
+  /** Primary branding logo Data URL (preserved for backwards-compatible callers). */
   logoDataUrl?: string | null
+  /** Optional secondary co-branding logo Data URL for dual-logo cover pages. */
+  secondaryLogoDataUrl?: string | null
+  /** Explicit Narxoz emblem override (takes precedence if provided). */
+  narxozLogoDataUrl?: string | null
+  /** Explicit Curius emblem override (takes precedence if provided). */
+  curiusLogoDataUrl?: string | null
   generatedAt?: Date
 }
 
 type JsPdfAutoTable = jsPDF & { lastAutoTable?: { finalY: number } }
 
-const A4 = { width: 210, height: 297, marginX: 15, topY: 18, bottomY: 18 }
-
-function loadDejavu(doc: jsPDF) {
-  try {
-    for (const f of fontData) {
-      const fileName = `${f.name}-${f.style}.ttf`
-      doc.addFileToVFS(fileName, f.base64)
-      doc.addFont(fileName, f.name, f.style)
-    }
-    doc.setFont('DejaVuSans', 'normal')
-    return { sans: 'DejaVuSans', serif: 'DejaVuSerif' }
-  } catch {
-    doc.setFont('helvetica', 'normal')
-    return { sans: 'helvetica', serif: 'helvetica' }
-  }
-}
-
-function addLogoScaled(doc: jsPDF, logoDataUrl: string | null | undefined, x: number, y: number, maxH: number): number {
-  if (!logoDataUrl) return 0
-  try {
-    const props = doc.getImageProperties(logoDataUrl)
-    const ratio = props.width && props.height ? props.width / props.height : 1
-    const h = maxH
-    const w = h * ratio
-    doc.addImage(logoDataUrl, 'PNG', x, y, w, h)
-    return w
-  } catch {
-    return 0
-  }
-}
-
-function fmtFormat(format: TournamentFormat, lang: Language): string {
-  const map: Record<Language, Record<TournamentFormat, string>> = {
-    en: {
-      swiss: 'Swiss System',
-      round_robin: 'Round Robin',
-      knockout: 'Knockout',
-      custom: 'Custom Pairings',
-    },
-    ru: {
-      swiss: 'Швейцарская система',
-      round_robin: 'Круговая система',
-      knockout: 'Олимпийская система',
-      custom: 'Ручная жеребьёвка',
-    },
-    kz: {
-      swiss: 'Швейцария жүйесі',
-      round_robin: 'Дөңгелек жүйе',
-      knockout: 'Олимпиадалық жүйе',
-      custom: 'Қолмен жеребе',
-    },
-  }
-  return map[lang][format] || format
-}
-
-function fmtTiebreak(tb: string, lang: Language): string {
-  const dict: Record<Language, Record<string, string>> = {
-    en: {
-      buchholz_cut1: 'Buchholz Cut-1',
-      buchholz: 'Full Buchholz',
-      wins: 'Number of Victories',
-      direct_encounter: 'Direct Encounter',
-      drawing_of_lots: 'Drawing of Lots',
-      median_buchholz: 'Median Buchholz',
-      sonneborn_berger: 'Sonneborn-Berger',
-      cumulative: 'Cumulative',
-    },
-    ru: {
-      buchholz_cut1: 'Усечённый Бухгольц (Cut-1)',
-      buchholz: 'Полный Бухгольц',
-      wins: 'Количество побед',
-      direct_encounter: 'Личная встреча',
-      drawing_of_lots: 'Жребий',
-      median_buchholz: 'Медианный Бухгольц',
-      sonneborn_berger: 'Зоннеборн-Бергер',
-      cumulative: 'Прогрессивный',
-    },
-    kz: {
-      buchholz_cut1: 'Қысқартылған Бухгольц (-1)',
-      buchholz: 'Толық Бухгольц',
-      wins: 'Жеңіс саны',
-      direct_encounter: 'Жеке кездесу',
-      drawing_of_lots: 'Жеребе',
-      median_buchholz: 'Медианалық Бухгольц',
-      sonneborn_berger: 'Зоннеборн-Бергер',
-      cumulative: 'Прогрессивті',
-    },
-  }
-  return dict[lang][tb] || tb
-}
-
-function fmtGender(g: GenderCategory, lang: Language): string {
-  const dict = getTranslationsForLanguage(lang).v3.participants
-  if (g === 'male') return dict.genderMale
-  if (g === 'female') return dict.genderFemale
-  if (g === 'other') return dict.genderOther
-  return dict.genderUnspecified
-}
-
-function fmtResult(res: GameResult | null | undefined, isBye: boolean, lang: Language): string {
-  const p = getTranslationsForLanguage(lang).v3.pdf
-  const r = getTranslationsForLanguage(lang).v3.rounds
-  if (isBye || res === 'BYE') return r.byePoint
-  if (!res) return '—'
-  if (res === '0.5-0.5') return '½ - ½'
-  if (res === 'UNPLAYED') return r.unplayed
-  if (res === 'DISPUTED') return r.disputed
-  return res
-  void p
-}
-
-function isTournamentFinal(tournament: Tournament): boolean {
-  if (tournament.rounds.length === 0) return false
-  return tournament.rounds.every((r) =>
-    r.matches.every((m) => m.awayTeamId === null || m.games.every((g) => g.result !== null && g.result !== 'DISPUTED'))
-  )
-}
-
-function fmtDate(d: Date, lang: Language): string {
-  const locale = lang === 'ru' ? 'ru-RU' : lang === 'kz' ? 'kk-KZ' : 'en-US'
-  try {
-    return d.toLocaleDateString(locale, { year: 'numeric', month: '2-digit', day: '2-digit' })
-  } catch {
-    return d.toISOString().split('T')[0]
-  }
-}
-
 class V3PdfBuilder {
   private doc!: JsPdfAutoTable
   private fonts = { sans: 'DejaVuSans', serif: 'DejaVuSerif' }
-  private y = A4.topY
+  private scheme: PdfColorScheme = getPdfColorScheme('narxoz')
+  private y: number = REF_A4.bodyTopY
 
-  private renderTable(options: UserOptions, accentRgb: [number, number, number]) {
+  private renderEditorialTable(options: UserOptions, compact = false) {
+    const scheme = this.scheme
+    const extraMargin =
+      options.margin && typeof options.margin === 'object' && !Array.isArray(options.margin)
+        ? options.margin
+        : {}
     autoTable(this.doc, {
       ...options,
       startY: this.y,
-      margin: { left: A4.marginX, right: A4.marginX, top: A4.topY, bottom: A4.bottomY },
+      margin: {
+        left: REF_A4.marginX,
+        right: REF_A4.marginX,
+        top: REF_A4.bodyTopY,
+        bottom: REF_A4.bottomMargin,
+        ...extraMargin,
+      },
+      tableWidth: REF_A4.contentW,
       showHead: 'everyPage',
       styles: {
-        font: this.fonts.sans,
-        fontSize: 8.5,
-        textColor: [24, 24, 27],
-        cellPadding: 2.2,
-        lineColor: [203, 213, 225],
-        lineWidth: 0.15,
+        font: this.fonts.serif,
+        fontSize: compact ? 7.6 : 8.2,
+        textColor: scheme.ink,
+        cellPadding: compact ? { top: 1.15, right: 1.4, bottom: 1.15, left: 1.4 } : { top: 1.55, right: 1.8, bottom: 1.55, left: 1.8 },
+        lineColor: scheme.border,
+        lineWidth: 0.16,
         overflow: 'linebreak',
+        valign: 'middle',
         ...(options.styles || {}),
       },
       headStyles: {
-        font: this.fonts.sans,
+        font: this.fonts.serif,
         fontStyle: 'bold',
-        fontSize: 8.5,
-        fillColor: accentRgb,
-        textColor: [255, 255, 255],
+        fontSize: compact ? 7.6 : 8.2,
+        fillColor: scheme.accentRule,
+        textColor: scheme.white,
+        halign: 'center',
+        cellPadding: compact ? { top: 1.35, right: 1.4, bottom: 1.35, left: 1.4 } : { top: 1.7, right: 1.8, bottom: 1.7, left: 1.8 },
         ...(options.headStyles || {}),
       },
+      bodyStyles: {
+        fillColor: scheme.white,
+        ...(options.bodyStyles || {}),
+      },
       alternateRowStyles: {
-        fillColor: [248, 250, 252],
+        fillColor: scheme.iceRow,
         ...(options.alternateRowStyles || {}),
       },
     })
-    this.y = (this.doc.lastAutoTable?.finalY ?? this.y + 10) + 6
+    this.y = (this.doc.lastAutoTable?.finalY ?? this.y + 10) + 5.5
   }
 
-  private drawSectionBar(title: string, accentRgb: [number, number, number]) {
-    if (this.y > A4.height - A4.bottomY - 22) {
+  private renderKeyValuePassportTable(
+    rows: string[][],
+    columnStyles: UserOptions['columnStyles'],
+    head?: string[][]
+  ) {
+    const scheme = this.scheme
+    const isFourCol = (rows[0]?.length ?? 0) === 4
+    this.renderEditorialTable({
+      head,
+      body: rows,
+      columnStyles,
+      didParseCell: (data) => {
+        if (data.section !== 'body') return
+        const isLabelCol = isFourCol ? data.column.index === 0 || data.column.index === 2 : data.column.index === 0
+        if (isLabelCol) {
+          data.cell.styles.fillColor = scheme.labelBg
+          data.cell.styles.textColor = scheme.labelFg
+          data.cell.styles.fontStyle = 'bold'
+        } else {
+          data.cell.styles.fillColor = data.row.index % 2 === 0 ? scheme.iceRow : scheme.white
+          data.cell.styles.textColor = scheme.ink
+          data.cell.styles.fontStyle = 'normal'
+        }
+      },
+    })
+  }
+
+  private startEditorialPage(title: string, subtitle?: string) {
+    this.doc.addPage()
+    this.drawSectionHeading(title, subtitle, true)
+  }
+
+  private drawSectionHeading(title: string, subtitle?: string, atPageTop = false) {
+    if (!atPageTop && this.y > REF_A4.height - REF_A4.bottomMargin - 28) {
       this.doc.addPage()
-      this.y = A4.topY
+      this.y = REF_A4.titleY
+    } else if (atPageTop) {
+      this.y = REF_A4.titleY
+    } else {
+      this.y += 2
     }
-    this.doc.setFillColor(248, 250, 252)
-    this.doc.rect(A4.marginX, this.y - 4.5, A4.width - A4.marginX * 2, 7.5, 'F')
-    this.doc.setFillColor(...accentRgb)
-    this.doc.rect(A4.marginX, this.y - 4.5, 1.8, 7.5, 'F')
 
-    this.doc.setFont(this.fonts.sans, 'bold')
-    this.doc.setFontSize(10.5)
-    this.doc.setTextColor(24, 24, 27)
-    this.doc.text(title, A4.marginX + 4.5, this.y + 0.5)
-    this.y += 7
+    this.doc.setFont(this.fonts.serif, 'bold')
+    this.doc.setFontSize(atPageTop ? 17.5 : 13)
+    this.doc.setTextColor(...this.scheme.accent)
+    const titleLines = this.doc.splitTextToSize(title.toUpperCase(), REF_A4.contentW)
+    this.doc.text(titleLines, REF_A4.marginX, this.y)
+    this.y += titleLines.length * (atPageTop ? 6.6 : 5.2) + 1.5
+
+    if (subtitle) {
+      this.doc.setFont(this.fonts.serif, 'normal')
+      this.doc.setFontSize(atPageTop ? 10.0 : 8.8)
+      this.doc.setTextColor(...this.scheme.slate)
+      const subLines = this.doc.splitTextToSize(subtitle, REF_A4.contentW)
+      this.doc.text(subLines, REF_A4.marginX, this.y)
+      this.y += subLines.length * 4.2 + 3.5
+    } else {
+      this.y += 2
+    }
   }
 
-  private stampFooters(brandLabel: string, lang: Language, generatedAt: Date, accentRgb: [number, number, number] = [153, 27, 46], headerTitle = '') {
-    const p = getTranslationsForLanguage(lang).v3.pdf
+  private stampRunningChrome(
+    tournament: Tournament,
+    orgLabel: string,
+    lang: Language,
+    generatedAt: Date,
+    isSinglePage = false
+  ) {
+    const pdfT = getTranslationsForLanguage(lang).v3.pdf
     const total = this.doc.getNumberOfPages()
-    const stampDate = fmtDate(generatedAt, lang)
+    const stampDate = fmtReportDate(generatedAt, lang)
+    const yearMatch = (tournament.date || '').match(/\d{4}/)
+    const year = yearMatch ? yearMatch[0] : String(generatedAt.getFullYear())
+    const shortName =
+      tournament.name.length > 52 ? `${tournament.name.slice(0, 49).trim()}...` : tournament.name
+    const shortOrg = orgLabel.length > 26 ? `${orgLabel.slice(0, 24).trim()}.` : orgLabel
+    const topRunner = `${shortName.toUpperCase()}  •  ${shortOrg.toUpperCase()}  •  ${year}`
 
     for (let page = 1; page <= total; page++) {
       this.doc.setPage(page)
-      const pw = this.doc.internal.pageSize.getWidth()
-      const ph = this.doc.internal.pageSize.getHeight()
 
-      // Running header on pages 2..N for multi-page official reports
-      if (total > 1 && page >= 2) {
-        this.doc.setFont(this.fonts.sans, 'bold')
-        this.doc.setFontSize(7.5)
-        this.doc.setTextColor(...accentRgb)
-        this.doc.text(brandLabel, A4.marginX, 9.5)
-        if (headerTitle) {
-          this.doc.setFont(this.fonts.sans, 'normal')
-          this.doc.setTextColor(100, 116, 139)
-          this.doc.text(headerTitle, pw - A4.marginX, 9.5, { align: 'right' })
-        }
-        this.doc.setDrawColor(...accentRgb)
-        this.doc.setLineWidth(0.3)
-        this.doc.line(A4.marginX, 11.5, pw - A4.marginX, 11.5)
+      // Running header on pages 2..N of multi-page reports (exact reference design)
+      if (!isSinglePage && page >= 2) {
+        this.doc.setFont(this.fonts.serif, 'normal')
+        this.doc.setFontSize(8.2)
+        this.doc.setTextColor(...this.scheme.slate)
+        this.doc.text(topRunner, REF_A4.marginX, REF_A4.headerY)
+
+        this.doc.setDrawColor(...this.scheme.accentRule)
+        this.doc.setLineWidth(0.28)
+        this.doc.line(REF_A4.marginX, REF_A4.headerRuleY, REF_A4.width - REF_A4.marginX, REF_A4.headerRuleY)
       }
 
-      this.doc.setDrawColor(203, 213, 225)
-      this.doc.setLineWidth(0.25)
-      this.doc.line(A4.marginX, ph - 12, pw - A4.marginX, ph - 12)
+      // Running footer rule + bilingual/localized document line + page counter
+      this.doc.setDrawColor(...this.scheme.border)
+      this.doc.setLineWidth(0.19)
+      this.doc.line(REF_A4.marginX, REF_A4.footerRuleY, REF_A4.width - REF_A4.marginX, REF_A4.footerRuleY)
 
-      this.doc.setFont(this.fonts.sans, 'normal')
-      this.doc.setFontSize(7.5)
-      this.doc.setTextColor(100, 116, 139)
-      this.doc.text(`${brandLabel}  •  ${p.generated}: ${stampDate}`, A4.marginX, ph - 7.5)
-      this.doc.text(`${p.page} ${page} ${p.of} ${total}`, pw - A4.marginX, ph - 7.5, { align: 'right' })
+      this.doc.setFont(this.fonts.serif, 'normal')
+      this.doc.setFontSize(8.0)
+      this.doc.setTextColor(...this.scheme.muted)
+      this.doc.text(`${orgLabel}  •  ${pdfT.runningHeaderTag}  (${stampDate})`, REF_A4.marginX, REF_A4.footerTextY)
+      this.doc.text(
+        `${pdfT.page} ${page} ${pdfT.of} ${total}`,
+        REF_A4.width - REF_A4.marginX,
+        REF_A4.footerTextY,
+        { align: 'right' }
+      )
     }
   }
 
@@ -280,8 +249,8 @@ class V3PdfBuilder {
     const generatedAt = options.generatedAt ?? new Date()
 
     this.doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true }) as JsPdfAutoTable
-    this.fonts = loadDejavu(this.doc)
-    this.y = A4.topY
+    this.fonts = registerEditorialFonts(this.doc)
+    this.y = REF_A4.bodyTopY
 
     const template =
       kind === 'narxoz_official'
@@ -290,19 +259,40 @@ class V3PdfBuilder {
           ? 'curius'
           : resolveBrandingTemplate(tournament)
 
+    this.scheme = getPdfColorScheme(template)
     const brand = getBrandingConfig(template, lang)
+
+    const narxozLogo =
+      options.narxozLogoDataUrl ??
+      (template === 'narxoz' ? options.logoDataUrl : options.secondaryLogoDataUrl) ??
+      null
+    const curiusLogo =
+      options.curiusLogoDataUrl ??
+      (template === 'curius' ? options.logoDataUrl : options.secondaryLogoDataUrl) ??
+      null
 
     this.doc.setProperties({
       title: `${tournament.name} — ${kind}`,
-      creator: brand.brandTitle,
+      creator: template === 'narxoz' ? tournament.organization || pdfT.universityHeader : `${brand.brandTitle} / Curius`,
     })
 
-    if (kind === 'narxoz_official') {
-      this.buildNarxozOfficial(tournament, participants, teams, players, lang, brand.accentRgb, options.logoDataUrl)
-      this.stampFooters(pdfT.universityHeader, lang, generatedAt, brand.accentRgb, tournament.name)
-    } else if (kind === 'curius_application') {
-      this.buildCuriusReport(tournament, participants, teams, players, lang, brand.accentRgb, options.logoDataUrl)
-      this.stampFooters('Curius v3.1', lang, generatedAt, brand.accentRgb, tournament.name)
+    if (kind === 'narxoz_official' || kind === 'curius_application') {
+      this.buildOfficialDossier({
+        variant: template,
+        tournament,
+        participants,
+        teams,
+        players,
+        lang,
+        narxozLogo,
+        curiusLogo,
+        generatedAt,
+      })
+      const footerOrg =
+        template === 'narxoz'
+          ? tournament.organization || pdfT.universityHeader
+          : tournament.organization || 'CURIUS'
+      this.stampRunningChrome(tournament, footerOrg, lang, generatedAt, false)
     } else if (kind === 'round_pairing_sheet') {
       this.buildOnePageRoundSheet(
         tournament,
@@ -311,10 +301,9 @@ class V3PdfBuilder {
         options.roundIndex ?? tournament.currentRoundIndex,
         lang,
         brand.brandTitle,
-        brand.accentRgb,
-        options.logoDataUrl
+        narxozLogo || curiusLogo
       )
-      this.stampFooters(brand.brandTitle, lang, generatedAt)
+      this.stampRunningChrome(tournament, brand.brandTitle, lang, generatedAt, true)
     } else {
       this.buildFinalStandingsSheet(
         tournament,
@@ -323,278 +312,1077 @@ class V3PdfBuilder {
         players,
         lang,
         brand.brandTitle,
-        brand.accentRgb,
-        options.logoDataUrl
+        narxozLogo,
+        curiusLogo
       )
-      this.stampFooters(brand.brandTitle, lang, generatedAt)
+      this.stampRunningChrome(tournament, brand.brandTitle, lang, generatedAt, false)
     }
 
     return this.doc
   }
 
   // ==========================================================================
-  // A. NARXOZ UNIVERSITY OFFICIAL REPORT
+  // FULL OFFICIAL EDITORIAL DOSSIER (COVER -> RULES -> STANDINGS -> STATS -> ROUNDS -> APPROVAL)
   // ==========================================================================
 
-  private buildNarxozOfficial(
+  private buildOfficialDossier(params: {
+    variant: 'narxoz' | 'curius'
+    tournament: Tournament
+    participants: Participant[]
+    teams: Team[]
+    players: Player[]
+    lang: Language
+    narxozLogo: string | null
+    curiusLogo: string | null
+    generatedAt: Date
+  }) {
+    const { variant, tournament, participants, teams, players, lang, narxozLogo, curiusLogo, generatedAt } = params
+    const sortedRounds = [...tournament.rounds].sort((a, b) => a.roundNumber - b.roundNumber)
+
+    // PAGE 1 — Co-Branded Official Cover / Landing Page
+    this.renderCoverPage(variant, tournament, participants, teams, sortedRounds, lang, narxozLogo, curiusLogo, generatedAt)
+
+    // PAGE 2 — Regulations, Rules, Tiebreaks & Schedule
+    this.renderRegulationsPage(tournament, sortedRounds, lang)
+
+    // PAGE 3+ — Final Overall Standings (and Podium / Board Standings)
+    this.renderStandingsPages(tournament, participants, teams, players, lang)
+
+    // NEXT PAGES — Men's & Women's Category Standings (Individual tournaments)
+    if (tournament.tournamentType === 'individual') {
+      this.renderCategoryStandingsPages(tournament, participants, lang)
+    }
+
+    // NEXT PAGE — Tournament Statistics Summary & Round Breakdown
+    this.renderStatisticsPage(tournament, participants, teams, players, sortedRounds, lang)
+
+    // DEDICATED SEPARATE PAGE PER ROUND (Requirement #3)
+    this.renderDedicatedRoundPages(tournament, participants, teams, players, sortedRounds, lang)
+
+    // FINAL PAGE — Official Approval & Signature Block
+    this.renderApprovalPage(tournament, lang)
+  }
+
+  private renderCoverPage(
+    variant: 'narxoz' | 'curius',
     tournament: Tournament,
     participants: Participant[],
     teams: Team[],
-    players: Player[],
+    sortedRounds: Round[],
     lang: Language,
-    accent: [number, number, number],
-    logoDataUrl?: string | null
+    narxozLogo: string | null,
+    curiusLogo: string | null,
+    generatedAt: Date
   ) {
     const dict = getTranslationsForLanguage(lang)
     const pdfT = dict.v3.pdf
     const isInd = tournament.tournamentType === 'individual'
-    const activeCount = isInd ? participants.length : teams.length
-    const roundsCount = tournament.swiss?.rounds || tournament.rounds.length
-    const finalStatus = isTournamentFinal(tournament) ? pdfT.finalOfficial : pdfT.provisional
-    const analytics = computeTournamentAnalytics(tournament, participants, teams, players)
+    const finalStatus = isTournamentFinalized(tournament) ? pdfT.finalOfficial : pdfT.provisional
+    const totalRounds = tournament.swiss?.rounds || sortedRounds.length
+    const completedRounds = countCompletedRounds(sortedRounds)
 
-    // PAGE 1 — COVER AND SUMMARY
-    this.doc.setFillColor(...accent)
-    this.doc.rect(A4.marginX, 14, A4.width - A4.marginX * 2, 2, 'F')
+    // Cover branding: official Narxoz report carries ONLY the Narxoz logo on the left (no Curius branding).
+    const primaryLogo = variant === 'narxoz' ? narxozLogo : curiusLogo
+    const partnerLogo = variant === 'curius' ? narxozLogo : null
+    const hasDistinctPartner = Boolean(partnerLogo && partnerLogo !== primaryLogo)
 
-    const logoW = addLogoScaled(this.doc, logoDataUrl, A4.marginX, 21, 18)
-    const headerTextX = logoW > 0 ? A4.marginX + logoW + 6 : A4.marginX
+    const leftLogoDim = drawScaledLogo(this.doc, primaryLogo, REF_A4.marginX, 16.5, 14.5, 24)
+    const textX = leftLogoDim.width > 0 ? REF_A4.marginX + leftLogoDim.width + 4.5 : REF_A4.marginX
 
-    this.doc.setFont(this.fonts.sans, 'bold')
-    this.doc.setFontSize(11)
-    this.doc.setTextColor(...accent)
-    this.doc.text(pdfT.universityHeader, headerTextX, 27)
+    const mastheadTitle =
+      variant === 'narxoz'
+        ? !tournament.organization ||
+          tournament.organization.toLowerCase().includes('narxoz') ||
+          tournament.organization.toLowerCase().includes('нархоз')
+          ? `НАРХОЗ УНИВЕРСИТЕТІ  •  NARXOZ UNIVERSITY`
+          : tournament.organization.toUpperCase()
+        : `CURIUS  •  ${(tournament.organization || pdfT.universityHeader).toUpperCase()}`
 
     this.doc.setFont(this.fonts.serif, 'bold')
-    this.doc.setFontSize(17)
-    this.doc.setTextColor(24, 24, 27)
-    this.doc.text(pdfT.officialTitle, headerTextX, 35)
+    this.doc.setFontSize(10.5)
+    this.doc.setTextColor(...this.scheme.accent)
+    const mastLines = this.doc.splitTextToSize(mastheadTitle, hasDistinctPartner ? 105 : 145)
+    this.doc.text(mastLines, textX, 22.0)
 
+    this.doc.setFont(this.fonts.serif, 'normal')
+    this.doc.setFontSize(8.2)
+    this.doc.setTextColor(...this.scheme.slate)
+    this.doc.text(pdfT.coverDocSubtitle, textX, 22.0 + mastLines.length * 4.4 + 0.6)
+
+    if (hasDistinctPartner && partnerLogo) {
+      const rightLogoDim = drawScaledLogo(
+        this.doc,
+        partnerLogo,
+        REF_A4.width - REF_A4.marginX - 13.5,
+        16.8,
+        13.5,
+        13.5
+      )
+      const rightLabelX = REF_A4.width - REF_A4.marginX - rightLogoDim.width - 3
+      this.doc.setFont(this.fonts.serif, 'bold')
+      this.doc.setFontSize(8.5)
+      this.doc.setTextColor(...this.scheme.ink)
+      this.doc.text('NARXOZ', rightLabelX, 22.5, { align: 'right' })
+      this.doc.setFont(this.fonts.serif, 'normal')
+      this.doc.setFontSize(7.2)
+      this.doc.setTextColor(...this.scheme.slate)
+      this.doc.text(pdfT.universityHeader, rightLabelX, 26.8, { align: 'right' })
+    }
+
+    // Crimson header separator rule (y = 38.8mm)
+    this.doc.setDrawColor(...this.scheme.accentRule)
+    this.doc.setLineWidth(0.39)
+    this.doc.line(REF_A4.marginX, 38.8, REF_A4.width - REF_A4.marginX, 38.8)
+
+    // Centered Hero Title Composition (tight, balanced spacing without excess blank gap)
+    const centerX = REF_A4.width / 2
     this.doc.setFont(this.fonts.serif, 'bold')
-    this.doc.setFontSize(15)
-    this.doc.setTextColor(...accent)
-    const titleLines = this.doc.splitTextToSize(tournament.name, A4.width - A4.marginX * 2)
-    this.doc.text(titleLines, A4.marginX, 50)
-    this.y = 52 + titleLines.length * 6.5
+    this.doc.setFontSize(17.0)
+    this.doc.setTextColor(...this.scheme.accent)
+    this.doc.text(pdfT.officialTitle.toUpperCase(), centerX, 60.0, { align: 'center' })
 
-    this.doc.setFont(this.fonts.sans, 'normal')
-    this.doc.setFontSize(9.5)
-    this.doc.setTextColor(100, 116, 139)
-    this.doc.text(`${pdfT.coverSubtitle} (${finalStatus})`, A4.marginX, this.y)
-    this.y += 8
+    this.doc.setDrawColor(...this.scheme.accentRule)
+    this.doc.setLineWidth(0.39)
+    this.doc.line(centerX - 18, 65.5, centerX + 18, 65.5)
 
-    this.renderTable(
-      {
-        head: [[pdfT.coverSubtitle, '', '', '']],
-        body: [
-          [pdfT.organizer, tournament.organization || pdfT.universityHeader, pdfT.date, tournament.date || '—'],
-          [pdfT.venue, tournament.venue || '—', pdfT.format, fmtFormat(tournament.format, lang)],
-          [pdfT.rounds, String(roundsCount), isInd ? pdfT.participantsCount : pdfT.teamsCount, String(activeCount)],
-          [pdfT.timeControl, tournament.regulations?.timeControl?.label || '10+0', pdfT.chiefArbiter, tournament.arbiter || '—'],
-          [pdfT.officialTitle, finalStatus, pdfT.categoriesLabel, isInd ? dict.v3.wizard.typeIndividual : dict.v3.wizard.typeTeam],
+    this.doc.setFont(this.fonts.serif, 'normal')
+    this.doc.setFontSize(10.2)
+    this.doc.setTextColor(...this.scheme.slate)
+    this.doc.text(`${pdfT.protocolSubtitle}  •  ${finalStatus}`, centerX, 72.5, { align: 'center' })
+
+    // Dynamically size Tournament Title cleanly between y=87 and y=148
+    const upperName = tournament.name.toUpperCase()
+    let heroFont = 21.5
+    let heroStep = 9.0
+    this.doc.setFont(this.fonts.serif, 'bold')
+    this.doc.setFontSize(heroFont)
+    let titleLines: string[] = this.doc.splitTextToSize(upperName, 168)
+    if (titleLines.length > 5) {
+      heroFont = 17.5
+      heroStep = 7.5
+      this.doc.setFontSize(heroFont)
+      titleLines = this.doc.splitTextToSize(upperName, 172)
+    }
+    if (titleLines.length > 6) {
+      heroFont = 15.0
+      heroStep = 6.4
+      this.doc.setFontSize(heroFont)
+      titleLines = this.doc.splitTextToSize(upperName, 174)
+    }
+    this.doc.setTextColor(...this.scheme.ink)
+    const startHeroY = 88.0
+    const visibleLines = titleLines.slice(0, 7)
+    visibleLines.forEach((ln, idx) => {
+      this.doc.text(ln, centerX, startHeroY + idx * heroStep, { align: 'center' })
+    })
+
+    const dateLineY = Math.min(144, startHeroY + visibleLines.length * heroStep + 7)
+    this.doc.setFont(this.fonts.serif, 'normal')
+    this.doc.setFontSize(11.0)
+    this.doc.setTextColor(...this.scheme.slate)
+    const coverDate = tournament.date || fmtReportDate(generatedAt, lang)
+    const dateLines = this.doc.splitTextToSize(coverDate, 172)
+    this.doc.text(dateLines, centerX, dateLineY, { align: 'center' })
+
+    // 4-Column Blush-and-Ice Passport Summary Table
+    const menCount = participants.filter((p) => p.gender === 'male').length
+    const womenCount = participants.filter((p) => p.gender === 'female').length
+    const unspecCount = participants.filter((p) => p.gender === 'unspecified' || p.gender === 'other').length
+    const categoryText = isInd
+      ? unspecCount > 0 && menCount === 0 && womenCount === 0
+        ? `${participants.length} (${dict.v3.participants.genderUnspecified})`
+        : unspecCount > 0
+          ? `${dict.v3.participants.genderMale}: ${menCount}; ${dict.v3.participants.genderFemale}: ${womenCount}; ${dict.v3.participants.genderUnspecified}: ${unspecCount}`
+          : `${dict.v3.participants.genderMale}: ${menCount}; ${dict.v3.participants.genderFemale}: ${womenCount}`
+      : `${dict.v3.wizard.typeTeam} (${teams.length})`
+
+    this.y = Math.max(150, dateLineY + dateLines.length * 5.2 + 9)
+    this.renderKeyValuePassportTable(
+      [
+        [
+          pdfT.organizer,
+          tournament.organization || pdfT.universityHeader,
+          pdfT.format,
+          `${fmtFormatLabel(tournament.format, lang)} (${isInd ? dict.v3.wizard.typeIndividual : dict.v3.wizard.typeTeam})`,
         ],
-        columnStyles: {
-          0: { cellWidth: 38, fontStyle: 'bold' },
-          2: { cellWidth: 42, fontStyle: 'bold' },
-        },
-      },
-      accent
+        [pdfT.date, tournament.date || '—', pdfT.venue, tournament.venue || '—'],
+        [
+          pdfT.chiefArbiter,
+          tournament.arbiter || '—',
+          pdfT.rounds,
+          `${completedRounds} / ${totalRounds}`,
+        ],
+        [
+          pdfT.timeControl,
+          fmtTimeControlLabel(tournament.regulations?.timeControl, lang, true),
+          isInd ? pdfT.participantsCount : pdfT.teamsCount,
+          String(isInd ? participants.length : teams.length),
+        ],
+        [pdfT.categoriesLabel, categoryText, pdfT.verificationLabel, finalStatus],
+      ],
+      {
+        0: { cellWidth: 36.3 },
+        1: { cellWidth: 56.4 },
+        2: { cellWidth: 37.0 },
+        3: { cellWidth: 54.9 },
+      }
     )
 
-    // PAGE 2 — OFFICIAL RULES & SCHEDULE
-    this.doc.addPage()
-    this.y = A4.topY
-    this.drawSectionBar(pdfT.rulesSection, accent)
-    const tiebreaks = (
-      tournament.swiss?.tiebreakOrder || ['buchholz_cut1', 'buchholz', 'wins', 'direct_encounter', 'drawing_of_lots']
-    )
-      .map((tb, i) => `${i + 1}. ${fmtTiebreak(tb, lang)}`)
-      .join('  ->  ')
+    // Keep bottom area clean without repeating venue text already shown in the Passport table
+  }
 
+  private renderRegulationsPage(tournament: Tournament, sortedRounds: Round[], lang: Language) {
+    const dict = getTranslationsForLanguage(lang)
+    const pdfT = dict.v3.pdf
+    const isInd = tournament.tournamentType === 'individual'
+
+    this.startEditorialPage(pdfT.rulesSection, pdfT.rulesSubtitle)
+
+    const tbList = isInd
+      ? tournament.swiss?.tiebreakOrder || [
+        'buchholz_cut1',
+        'buchholz',
+        'wins',
+        'direct_encounter',
+        'drawing_of_lots',
+      ]
+      : ['points', 'tb_desk', 'tb_black', 'wins']
+
+    const tbFormatted = tbList.map((tb, i) => `${i + 1}. ${fmtTiebreakLabel(tb, lang)}`).join('\n')
+
+    const boolYes = lang === 'ru' ? 'Да' : lang === 'kz' ? 'Иә' : 'Yes'
+    const boolNo = lang === 'ru' ? 'Нет' : lang === 'kz' ? 'Жоқ' : 'No'
     const catRule = tournament.regulations?.categories
-      ? `${dict.v3.wizard.separateMenWomen}: ${tournament.regulations.categories.separateMenAndWomen ? '✓' : '—'} | ${dict.v3.wizard.minFemaleForPrizes}: ${tournament.regulations.categories.minFemaleParticipantsForPrizes}`
-      : '—'
+      ? `${dict.v3.wizard.separateMenWomen}: ${tournament.regulations.categories.separateMenAndWomen ? boolYes : boolNo}\n${dict.v3.wizard.minFemaleForPrizes}: ${tournament.regulations.categories.minFemaleParticipantsForPrizes}`
+      : isInd
+        ? dict.v3.wizard.typeIndividual
+        : dict.v3.wizard.typeTeam
 
-    this.renderTable(
-      {
-        head: [[pdfT.rulesSection, '']],
-        body: [
-          [pdfT.systemLabel, `${fmtFormat(tournament.format, lang)} (${isInd ? dict.v3.wizard.typeIndividual : dict.v3.wizard.typeTeam})`],
-          [pdfT.scoringLabel, pdfT.scoringValues],
-          [pdfT.tiebreakLabel, tiebreaks],
-          [pdfT.timeControl, tournament.regulations?.timeControl?.label || '10+0'],
-          [pdfT.noShowLabel, `${tournament.regulations?.noShowThresholdMinutes ?? 10} min`],
-          [dict.v3.rules.repeatEncounters, tournament.regulations?.prohibitRepeatEncounters === false ? dict.v3.rules.allowed : dict.v3.rules.prohibited],
-          [pdfT.categoriesLabel, catRule],
+    const winPts = tournament.swiss?.points?.win ?? 1
+    const drawPts = tournament.swiss?.points?.draw ?? 0.5
+    const lossPts = tournament.swiss?.points?.loss ?? 0
+    const scoringStr = `${pdfT.scoringValues} (${winPts} / ${drawPts} / ${lossPts})`
+    const repeatStr =
+      tournament.regulations?.prohibitRepeatEncounters === false
+        ? dict.v3.rules.allowed
+        : dict.v3.rules.prohibited
+
+    this.renderKeyValuePassportTable(
+      [
+        [
+          pdfT.systemLabel,
+          `${fmtFormatLabel(tournament.format, lang)} (${isInd ? dict.v3.wizard.typeIndividual : dict.v3.wizard.typeTeam}) • ${pdfT.rounds}: ${tournament.swiss?.rounds || sortedRounds.length} • ${dict.v3.rules.repeatEncounters}: ${repeatStr}`,
         ],
-        columnStyles: { 0: { cellWidth: 58, fontStyle: 'bold' } },
+        [
+          pdfT.timeControl,
+          `${fmtTimeControlLabel(tournament.regulations?.timeControl, lang, true)} • ${pdfT.noShowLabel}: ${tournament.regulations?.noShowThresholdMinutes ?? 10} ${pdfT.noShowMinutesSuffix}`,
+        ],
+        [pdfT.scoringLabel, scoringStr],
+        [pdfT.tiebreakLabel, tbFormatted],
+        [pdfT.categoriesLabel, catRule],
+        [
+          pdfT.verificationLabel,
+          `${isTournamentFinalized(tournament) ? pdfT.finalOfficial : pdfT.provisional} • ${pdfT.chiefArbiter}: ${tournament.arbiter || '—'}`,
+        ],
+      ],
+      {
+        0: { cellWidth: 46.5 },
+        1: { cellWidth: 138.1 },
       },
-      accent
+      [[pdfT.sectionCol, pdfT.provisionCol]]
     )
+
+    const tc = tournament.regulations?.timeControl
+    if (tc?.rulesStandard?.toLowerCase().includes('rapid') && tc.initialMinutes === 10 && tc.incrementSeconds === 0) {
+      this.doc.setFont(this.fonts.serif, 'normal')
+      this.doc.setFontSize(8.2)
+      this.doc.setTextColor(...this.scheme.slate)
+      const noteLines = this.doc.splitTextToSize(pdfT.rapidTenZeroNote, REF_A4.contentW)
+      this.doc.text(noteLines, REF_A4.marginX, this.y)
+      this.y += noteLines.length * 3.8 + 4.0
+    }
 
     const scheduleRows = tournament.regulations?.schedule || []
     if (scheduleRows.length > 0) {
-      this.drawSectionBar(dict.v3.reports.scheduleTitle, accent)
-      this.renderTable(
-        {
-          head: [['#', dict.v3.reports.scheduleTitle, pdfT.date, pdfT.venue]],
-          body: scheduleRows.map((ev, idx) => [
-            String(idx + 1),
-            ev.title,
-            [ev.startTime, ev.endTime].filter(Boolean).join(' – ') || '—',
-            ev.description || tournament.venue || '—',
-          ]),
-          columnStyles: { 0: { cellWidth: 12, halign: 'center', fontStyle: 'bold' } },
+      this.drawSectionHeading(dict.v3.reports.scheduleTitle, undefined, false)
+      const conflicts = detectScheduleConflicts(scheduleRows)
+      if (conflicts.length > 0) {
+        this.doc.setFont(this.fonts.serif, 'bold')
+        this.doc.setFontSize(8.4)
+        this.doc.setTextColor(...this.scheme.accent)
+        const warnText = `${pdfT.scheduleConflictWarning} ${conflicts.map((c) => c.message).join('; ')}`
+        const warnLines = this.doc.splitTextToSize(warnText, REF_A4.contentW)
+        this.doc.text(warnLines, REF_A4.marginX, this.y)
+        this.y += warnLines.length * 3.9 + 2.5
+      }
+      const timeHeader = lang === 'ru' ? 'Время' : lang === 'kz' ? 'Уақыт' : 'Time'
+      this.renderEditorialTable({
+        head: [[timeHeader, dict.v3.reports.scheduleTitle]],
+        body: scheduleRows.map((ev) => [
+          [ev.startTime, ev.endTime].filter(Boolean).join('–') || '—',
+          fmtScheduleEventText(ev, lang),
+        ]),
+        columnStyles: {
+          0: { cellWidth: 44.1, halign: 'center', fontStyle: 'bold' },
+          1: { cellWidth: 140.5 },
         },
-        accent
-      )
+        headStyles: { halign: 'left' },
+      })
     }
-
-    // PAGE 3 — FINAL STANDINGS
-    this.doc.addPage()
-    this.y = A4.topY
-    this.drawSectionBar(`${pdfT.overallStandingsSection} (${finalStatus})`, accent)
-    this.renderOverallStandingsTable(tournament, participants, teams, players, lang, accent)
-
-    // PAGE 4 — CATEGORY STANDINGS
-    this.doc.addPage()
-    this.y = A4.topY
-    this.drawSectionBar(pdfT.categoryStandingsSection, accent)
-    this.renderCategoryStandingsSection(tournament, participants, teams, players, lang, accent)
-
-    // PAGE 5 ONWARD — ROUND PROTOCOLS
-    this.doc.addPage()
-    this.y = A4.topY
-    this.drawSectionBar(pdfT.protocolsSection, accent)
-    this.renderRoundProtocolsSection(tournament, participants, teams, players, lang, accent)
-
-    // FINAL PAGE — STATISTICS & APPROVAL
-    this.doc.addPage()
-    this.y = A4.topY
-    this.drawSectionBar(pdfT.statisticsSection, accent)
-    this.renderTable(
-      {
-        head: [[pdfT.statisticsSection, '']],
-        body: [
-          [pdfT.totalGames, String(analytics.totalGames)],
-          [dict.v3.reports.playedOtb, String(analytics.playedGames)],
-          [pdfT.completedGames, `${analytics.completedGames} (${analytics.completionRatePct}%)`],
-          [pdfT.whiteWins, String(analytics.whiteWins)],
-          [pdfT.blackWins, String(analytics.blackWins)],
-          [pdfT.draws, String(analytics.draws)],
-          [dict.v3.reports.forfeitsBreakdown, `${analytics.forfeits} (${analytics.forfeitWins} / ${analytics.doubleForfeits})`],
-          [dict.v3.reports.unplayedBoards, String(analytics.unplayedGames)],
-          [dict.v3.reports.byesAwarded, String(analytics.byes)],
-          [dict.v3.reports.repeatEncountersCheck, String(analytics.repeatEncounters)],
-          [pdfT.withdrawals, String(analytics.withdrawals)],
-        ],
-        columnStyles: { 0: { cellWidth: 84, fontStyle: 'bold' } },
-      },
-      accent
-    )
-
-    this.drawSignatureArea(tournament, lang)
   }
 
-  // ==========================================================================
-  // B. CURIUS APPLICATION REPORT
-  // ==========================================================================
-
-  private buildCuriusReport(
+  private renderStandingsPages(
     tournament: Tournament,
     participants: Participant[],
     teams: Team[],
     players: Player[],
-    lang: Language,
-    accent: [number, number, number],
-    logoDataUrl?: string | null
+    lang: Language
   ) {
-    const pdfT = getTranslationsForLanguage(lang).v3.pdf
-    const isInd = tournament.tournamentType === 'individual'
-    const analytics = computeTournamentAnalytics(tournament, participants, teams, players)
+    const dict = getTranslationsForLanguage(lang)
+    const pdfT = dict.v3.pdf
+    const rptT = dict.v3.reports
+    const finalStatus = isTournamentFinalized(tournament) ? pdfT.finalOfficial : pdfT.provisional
 
-    const logoW = addLogoScaled(this.doc, logoDataUrl, A4.marginX, 16, 13)
-    const hx = logoW > 0 ? A4.marginX + logoW + 4 : A4.marginX
-    this.doc.setFont(this.fonts.sans, 'bold')
-    this.doc.setFontSize(9.5)
-    this.doc.setTextColor(...accent)
-    this.doc.text('CURIUS', hx, 21)
-
-    this.doc.setFont(this.fonts.serif, 'bold')
-    this.doc.setFontSize(14)
-    this.doc.setTextColor(24, 24, 27)
-    this.doc.text(`${pdfT.curiusReportTitle}: ${tournament.name}`, hx, 27)
-    this.y = 35
-
-    // Summary
-    this.renderTable(
-      {
-        body: [
-          [pdfT.date, tournament.date || '—', pdfT.venue, tournament.venue || '—'],
-          [pdfT.format, fmtFormat(tournament.format, lang), pdfT.timeControl, tournament.regulations?.timeControl?.label || '—'],
-          [pdfT.chiefArbiter, tournament.arbiter || '—', pdfT.organizer, tournament.organization || '—'],
-        ],
-        columnStyles: { 0: { fontStyle: 'bold', cellWidth: 32 }, 2: { fontStyle: 'bold', cellWidth: 34 } },
-      },
-      accent
+    this.startEditorialPage(
+      `${pdfT.overallStandingsSection}`,
+      `${pdfT.overallSubtitle} (${finalStatus})`
     )
 
-    // Participants / Teams
-    this.drawSectionBar(pdfT.participantsListSection, accent)
-    if (isInd) {
-      this.renderTable(
+    if (tournament.tournamentType === 'individual') {
+      const overall = calculateIndividualTournamentStandings(tournament, participants, 'all')
+      if (overall.length === 0) {
+        this.doc.setFont(this.fonts.serif, 'normal')
+        this.doc.setFontSize(9.5)
+        this.doc.setTextColor(...this.scheme.slate)
+        this.doc.text(pdfT.noGamesYet, REF_A4.marginX, this.y + 4)
+        this.y += 10
+        return
+      }
+
+      const bundle = splitCategoryStandings(overall, tournament.regulations?.categories)
+      const catAbbrHeader = lang === 'ru' ? 'Кат.' : lang === 'kz' ? 'Сат.' : 'Cat.'
+      const pMap = new Map(participants.map((p) => [p.id, p]))
+      const hasRatings = participants.some((p) => p.rating !== undefined && p.rating !== null)
+
+      if (hasRatings) {
+        this.renderEditorialTable(
+          {
+            head: [
+              [
+                pdfT.rank,
+                pdfT.name,
+                catAbbrHeader,
+                pdfT.ratingCol,
+                rptT.playedCol,
+                pdfT.points,
+                pdfT.winsAbbr,
+                pdfT.drawsAbbr,
+                pdfT.lossesAbbr,
+                rptT.byesCol,
+                pdfT.bhCut1,
+                pdfT.bh,
+                pdfT.scorePctCol,
+              ],
+            ],
+            body: overall.map((s) => {
+              const p = pMap.get(s.participantId)
+              const denom = s.played + s.byes
+              const pct = denom > 0 ? `${Math.round((s.points / denom) * 100)}%` : '—'
+              return [
+                s.tiedRankLabel,
+                s.fullName,
+                fmtGenderAbbr(s.gender, lang),
+                p?.rating !== undefined && p?.rating !== null ? String(p.rating) : '—',
+                String(s.played),
+                fmtDecimalScore(s.points, 1),
+                String(s.wins),
+                String(s.draws),
+                String(s.losses),
+                String(s.byes),
+                fmtDecimalScore(s.buchholzCut1, 1),
+                fmtDecimalScore(s.buchholz, 1),
+                pct,
+              ]
+            }),
+            columnStyles: {
+              0: { cellWidth: 13.5, halign: 'center', fontStyle: 'bold' },
+              1: { cellWidth: 42.1, halign: 'left' },
+              2: { cellWidth: 10.0, halign: 'center' },
+              3: { cellWidth: 12.0, halign: 'right' },
+              4: { cellWidth: 9.0, halign: 'center' },
+              5: { cellWidth: 12.0, halign: 'right', fontStyle: 'bold' },
+              6: { cellWidth: 8.0, halign: 'center' },
+              7: { cellWidth: 8.0, halign: 'center' },
+              8: { cellWidth: 8.0, halign: 'center' },
+              9: { cellWidth: 10.0, halign: 'center' },
+              10: { cellWidth: 18.5, halign: 'right' },
+              11: { cellWidth: 17.5, halign: 'right' },
+              12: { cellWidth: 16.0, halign: 'right' },
+            },
+          },
+          true
+        )
+      } else {
+        this.renderEditorialTable(
+          {
+            head: [
+              [
+                pdfT.rank,
+                pdfT.name,
+                catAbbrHeader,
+                rptT.playedCol,
+                pdfT.points,
+                pdfT.winsAbbr,
+                pdfT.drawsAbbr,
+                pdfT.lossesAbbr,
+                rptT.byesCol,
+                pdfT.bhCut1,
+                pdfT.bh,
+                pdfT.scorePctCol,
+              ],
+            ],
+            body: overall.map((s) => {
+              const denom = s.played + s.byes
+              const pct = denom > 0 ? `${Math.round((s.points / denom) * 100)}%` : '—'
+              return [
+                s.tiedRankLabel,
+                s.fullName,
+                fmtGenderAbbr(s.gender, lang),
+                String(s.played),
+                fmtDecimalScore(s.points, 1),
+                String(s.wins),
+                String(s.draws),
+                String(s.losses),
+                String(s.byes),
+                fmtDecimalScore(s.buchholzCut1, 1),
+                fmtDecimalScore(s.buchholz, 1),
+                pct,
+              ]
+            }),
+            columnStyles: {
+              0: { cellWidth: 13.5, halign: 'center', fontStyle: 'bold' },
+              1: { cellWidth: 51.6, halign: 'left' },
+              2: { cellWidth: 11.0, halign: 'center' },
+              3: { cellWidth: 9.5, halign: 'center' },
+              4: { cellWidth: 12.5, halign: 'right', fontStyle: 'bold' },
+              5: { cellWidth: 8.5, halign: 'center' },
+              6: { cellWidth: 8.5, halign: 'center' },
+              7: { cellWidth: 8.5, halign: 'center' },
+              8: { cellWidth: 11.5, halign: 'center' },
+              9: { cellWidth: 18.5, halign: 'right' },
+              10: { cellWidth: 17.5, halign: 'right' },
+              11: { cellWidth: 13.5, halign: 'right' },
+            },
+          },
+          true
+        )
+      }
+
+      // Top 3 Podium & Tiebreak Audit Note
+      this.drawSectionHeading(pdfT.podiumTitle, undefined, false)
+      this.renderEditorialTable(
         {
-          head: [['#', pdfT.name, pdfT.category, 'ID / Rating']],
-          body: participants.map((p, idx) => [
-            String(idx + 1),
-            p.fullName,
-            fmtGender(p.gender, lang),
-            p.rating ? String(p.rating) : '—',
+          head: [[pdfT.rank, pdfT.name, pdfT.points, rptT.wdlCol, rptT.byesCol, pdfT.bhCut1, pdfT.bh]],
+          body: overall.slice(0, 3).map((s) => [
+            s.tiedRankLabel,
+            s.fullName,
+            fmtDecimalScore(s.points, 1),
+            `${s.wins}-${s.draws}-${s.losses}`,
+            String(s.byes),
+            fmtDecimalScore(s.buchholzCut1, 1),
+            fmtDecimalScore(s.buchholz, 1),
           ]),
+          columnStyles: {
+            0: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
+            1: { cellWidth: 66.6, halign: 'left', fontStyle: 'bold' },
+            2: { cellWidth: 18, halign: 'right', fontStyle: 'bold' },
+            3: { cellWidth: 22, halign: 'center' },
+            4: { cellWidth: 14, halign: 'center' },
+            5: { cellWidth: 24, halign: 'right' },
+            6: { cellWidth: 24, halign: 'right' },
+          },
         },
-        accent
+        false
       )
-    } else {
-      this.renderTable(
-        {
-          head: [['#', pdfT.teamName, 'Code']],
-          body: teams.map((t, idx) => [String(idx + 1), t.name, t.code]),
+
+      if (!bundle.categoriesVerified && tournament.regulations?.categories?.separateMenAndWomen) {
+        this.doc.setFont(this.fonts.serif, 'bold')
+        this.doc.setFontSize(8.4)
+        this.doc.setTextColor(...this.scheme.accent)
+        const catMsg = pdfT.categoriesVerificationBanner
+          .replace('{n}', String(bundle.unspecifiedCount))
+          .replace('{total}', String(overall.length))
+        const lines = this.doc.splitTextToSize(catMsg, REF_A4.contentW)
+        this.doc.text(lines, REF_A4.marginX, this.y)
+        this.y += lines.length * 4.0 + 3.0
+      }
+      return
+    }
+
+    // Team Standings + Board Individual Standings
+    const teamRows =
+      tournament.format === 'swiss'
+        ? calculateSwissTeamStandings(tournament, teams, players, 'all')
+        : tournament.format === 'knockout'
+          ? calculateKnockoutStandings(tournament, teams, players, 'all')
+          : calculateTeamStandings(teams, players, tournament.rounds, tournament.rankingMode, 'all')
+
+    this.renderEditorialTable(
+      {
+        head: [[pdfT.rank, pdfT.teamName, pdfT.points, pdfT.winsAbbr, pdfT.drawsAbbr, pdfT.lossesAbbr, pdfT.bhCut1, pdfT.bh]],
+        body: teamRows.map((r) => [
+          String(r.rank),
+          r.teamName,
+          fmtDecimalScore(r.points, 1),
+          String(r.matchWins),
+          String(r.matchDraws),
+          String(r.matchLosses),
+          fmtDecimalScore(r.buchholzCut1 ?? r.tbDesk, 1),
+          fmtDecimalScore(r.buchholz ?? r.tbBlack, 1),
+        ]),
+        columnStyles: {
+          0: { cellWidth: 15, halign: 'center', fontStyle: 'bold' },
+          1: { cellWidth: 70.6, halign: 'left', fontStyle: 'bold' },
+          2: { cellWidth: 18, halign: 'right', fontStyle: 'bold' },
+          3: { cellWidth: 12, halign: 'center' },
+          4: { cellWidth: 12, halign: 'center' },
+          5: { cellWidth: 12, halign: 'center' },
+          6: { cellWidth: 22.5, halign: 'right' },
+          7: { cellWidth: 22.5, halign: 'right' },
         },
-        accent
+      },
+      false
+    )
+
+    const indPlayers = calculateIndividualStandings(
+      teams,
+      players,
+      tournament.rounds,
+      Boolean(tournament.blackHandicapEnabled),
+      tournament.blackHandicapValue ?? 0,
+      'all'
+    )
+    if (indPlayers.length > 0) {
+      this.drawSectionHeading(pdfT.playerBoardStandings, undefined, false)
+      this.renderEditorialTable(
+        {
+          head: [[pdfT.rank, pdfT.name, pdfT.teamName, pdfT.board, pdfT.points, rptT.wdlCol, 'TB-Desk', 'TB-Black']],
+          body: indPlayers.map((ps) => [
+            String(ps.rank),
+            ps.playerName,
+            ps.teamName,
+            String(ps.deskNumber),
+            fmtDecimalScore(ps.totalPoints, 2).replace(/\.00$/, '.0'),
+            `${ps.won}-${ps.drawn}-${ps.lost}`,
+            fmtDecimalScore(ps.tbDesk, 2),
+            fmtDecimalScore(ps.tbBlack, 2),
+          ]),
+          columnStyles: {
+            0: { cellWidth: 13, halign: 'center', fontStyle: 'bold' },
+            1: { cellWidth: 46, halign: 'left' },
+            2: { cellWidth: 40, halign: 'left' },
+            3: { cellWidth: 12, halign: 'center' },
+            4: { cellWidth: 16, halign: 'right', fontStyle: 'bold' },
+            5: { cellWidth: 19.6, halign: 'center' },
+            6: { cellWidth: 19, halign: 'right' },
+            7: { cellWidth: 19, halign: 'right' },
+          },
+        },
+        true
+      )
+    }
+  }
+
+  private renderCategoryStandingsPages(tournament: Tournament, participants: Participant[], lang: Language) {
+    const dict = getTranslationsForLanguage(lang)
+    const pdfT = dict.v3.pdf
+    const rptT = dict.v3.reports
+    const overall = calculateIndividualTournamentStandings(tournament, participants, 'all')
+    const overallRankMap = new Map(overall.map((s) => [s.participantId, s.tiedRankLabel]))
+    const bundle = splitCategoryStandings(overall, tournament.regulations?.categories)
+
+    // Never add empty category pages or premature prize disclaimers when all genders are unverified
+    if (bundle.men.length === 0 && bundle.women.length === 0) {
+      return
+    }
+
+    const renderCategoryTable = (rows: typeof bundle.men) => {
+      this.renderEditorialTable(
+        {
+          head: [
+            [
+              rptT.categoryRankCol,
+              rptT.overallRankCol,
+              pdfT.name,
+              rptT.playedCol,
+              pdfT.points,
+              pdfT.winsAbbr,
+              pdfT.drawsAbbr,
+              pdfT.lossesAbbr,
+              rptT.byesCol,
+              pdfT.bhCut1,
+              pdfT.bh,
+            ],
+          ],
+          body: rows.map((s) => [
+            s.tiedRankLabel,
+            overallRankMap.get(s.participantId) || '—',
+            s.fullName,
+            String(s.played),
+            fmtDecimalScore(s.points, 1),
+            String(s.wins),
+            String(s.draws),
+            String(s.losses),
+            String(s.byes),
+            fmtDecimalScore(s.buchholzCut1, 1),
+            fmtDecimalScore(s.buchholz, 1),
+          ]),
+          columnStyles: {
+            0: { cellWidth: 16.0, halign: 'center', fontStyle: 'bold' },
+            1: { cellWidth: 15.0, halign: 'center' },
+            2: { cellWidth: 53.1, halign: 'left' },
+            3: { cellWidth: 9.5, halign: 'center' },
+            4: { cellWidth: 13.0, halign: 'right', fontStyle: 'bold' },
+            5: { cellWidth: 8.5, halign: 'center' },
+            6: { cellWidth: 8.5, halign: 'center' },
+            7: { cellWidth: 8.5, halign: 'center' },
+            8: { cellWidth: 11.5, halign: 'center' },
+            9: { cellWidth: 20.5, halign: 'right' },
+            10: { cellWidth: 20.5, halign: 'right' },
+          },
+        },
+        true
       )
     }
 
-    // Standings
-    this.drawSectionBar(pdfT.overallStandingsSection, accent)
-    this.renderOverallStandingsTable(tournament, participants, teams, players, lang, accent)
+    const renderCategoryPrizeTable = (heading: string, rows: typeof bundle.men) => {
+      const top3 = rows.slice(0, 3)
+      if (top3.length === 0) return
+      this.drawSectionHeading(heading, undefined, false)
+      this.renderEditorialTable(
+        {
+          head: [[pdfT.rank, pdfT.name, pdfT.points, rptT.wdlCol, rptT.byesCol, pdfT.bhCut1, pdfT.bh]],
+          body: top3.map((s) => [
+            s.tiedRankLabel,
+            s.fullName,
+            fmtDecimalScore(s.points, 1),
+            `${s.wins}-${s.draws}-${s.losses}`,
+            String(s.byes),
+            fmtDecimalScore(s.buchholzCut1, 1),
+            fmtDecimalScore(s.buchholz, 1),
+          ]),
+          columnStyles: {
+            0: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
+            1: { cellWidth: 66.6, halign: 'left', fontStyle: 'bold' },
+            2: { cellWidth: 18, halign: 'right', fontStyle: 'bold' },
+            3: { cellWidth: 22, halign: 'center' },
+            4: { cellWidth: 14, halign: 'center' },
+            5: { cellWidth: 24, halign: 'right' },
+            6: { cellWidth: 24, halign: 'right' },
+          },
+        },
+        false
+      )
+    }
 
-    // All rounds & results
-    this.drawSectionBar(pdfT.protocolsSection, accent)
-    this.renderRoundProtocolsSection(tournament, participants, teams, players, lang, accent)
+    if (bundle.men.length > 0) {
+      this.startEditorialPage(
+        pdfT.menCategory,
+        `${pdfT.categoryStandingsSection} • ${pdfT.prizePositions}: 1–3 (${bundle.men.length})`
+      )
+      renderCategoryTable(bundle.men)
+      renderCategoryPrizeTable(rptT.menPrizesTitle, bundle.men)
+    }
 
-    // Statistics
-    this.drawSectionBar(pdfT.statisticsSection, accent)
-    const rptT = getTranslationsForLanguage(lang).v3.reports
-    this.renderTable(
+    if (bundle.women.length > 0) {
+      this.startEditorialPage(
+        pdfT.womenCategory,
+        `${pdfT.categoryStandingsSection} (${bundle.women.length})`
+      )
+      if (bundle.femalePrizesStatus === 'not_awarded') {
+        this.doc.setFont(this.fonts.serif, 'bold')
+        this.doc.setFontSize(8.8)
+        this.doc.setTextColor(...this.scheme.accent)
+        const noticeLines = this.doc.splitTextToSize(pdfT.femalePrizesOmitted, REF_A4.contentW)
+        this.doc.text(noticeLines, REF_A4.marginX, this.y)
+        this.y += noticeLines.length * 4.2 + 3.5
+      } else if (bundle.femalePrizesStatus === 'unverified') {
+        this.doc.setFont(this.fonts.serif, 'bold')
+        this.doc.setFontSize(8.8)
+        this.doc.setTextColor(...this.scheme.accent)
+        const noticeLines = this.doc.splitTextToSize(pdfT.femalePrizesUnverified, REF_A4.contentW)
+        this.doc.text(noticeLines, REF_A4.marginX, this.y)
+        this.y += noticeLines.length * 4.2 + 3.5
+      }
+      renderCategoryTable(bundle.women)
+      if (bundle.femalePrizesStatus === 'awarded') {
+        renderCategoryPrizeTable(rptT.womenPrizesTitle, bundle.women)
+      }
+    }
+  }
+
+  private renderStatisticsPage(
+    tournament: Tournament,
+    participants: Participant[],
+    teams: Team[],
+    players: Player[],
+    sortedRounds: Round[],
+    lang: Language
+  ) {
+    const dict = getTranslationsForLanguage(lang)
+    const pdfT = dict.v3.pdf
+    const rptT = dict.v3.reports
+    const analytics = computeTournamentAnalytics(tournament, participants, teams, players)
+
+    this.startEditorialPage(pdfT.statisticsSection, pdfT.statsSubtitle)
+
+    const pct = (part: number, total: number) =>
+      total > 0 ? `${part} (${Math.round((part / total) * 100)}%)` : '0'
+    const unspecCount = participants.filter((p) => p.gender === 'unspecified' || p.gender === 'other').length
+    const participantBreakdown =
+      unspecCount > 0
+        ? `${analytics.registeredParticipants} (${dict.v3.participants.genderMale}: ${analytics.menCount}; ${dict.v3.participants.genderFemale}: ${analytics.womenCount}; ${dict.v3.participants.genderUnspecified}: ${unspecCount})`
+        : `${analytics.registeredParticipants} (${dict.v3.participants.genderMale}: ${analytics.menCount}; ${dict.v3.participants.genderFemale}: ${analytics.womenCount})`
+
+    const summaryRows: string[][] = [
+      [
+        tournament.tournamentType === 'individual' ? pdfT.participantsCount : pdfT.teamsCount,
+        tournament.tournamentType === 'individual' ? participantBreakdown : String(teams.length),
+      ],
+      [pdfT.rounds, `${countCompletedRounds(sortedRounds)} / ${tournament.swiss?.rounds || sortedRounds.length}`],
+      [rptT.playedOtb, String(analytics.playedGames)],
+      [pdfT.completedGames, `${analytics.completedGames} (${analytics.completionRatePct}%)`],
+      [pdfT.whiteWins, pct(analytics.whiteWins, analytics.playedGames)],
+      [pdfT.blackWins, pct(analytics.blackWins, analytics.playedGames)],
+      [pdfT.draws, pct(analytics.draws, analytics.playedGames)],
+      [rptT.forfeitsBreakdown, `${analytics.forfeits} (${analytics.forfeitWins} / ${analytics.doubleForfeits})`],
+      [rptT.byesAwarded, String(analytics.byes)],
+      [rptT.unplayedBoards, String(analytics.unplayedGames)],
+      [pdfT.withdrawals, String(analytics.withdrawals)],
+      [rptT.repeatEncountersCheck, String(analytics.repeatEncounters)],
+    ]
+
+    this.renderKeyValuePassportTable(
+      summaryRows,
       {
-        head: [[pdfT.totalGames, rptT.playedOtb, pdfT.completedGames, pdfT.whiteWins, pdfT.blackWins, pdfT.draws, pdfT.forfeits, rptT.unplayedBoards]],
-        body: [[
-          String(analytics.totalGames),
-          String(analytics.playedGames),
-          `${analytics.completedGames} (${analytics.completionRatePct}%)`,
-          String(analytics.whiteWins),
-          String(analytics.blackWins),
-          String(analytics.draws),
-          String(analytics.forfeits),
-          String(analytics.unplayedGames),
-        ]],
+        0: { cellWidth: 96.0 },
+        1: { cellWidth: 88.6, halign: 'right' },
       },
-      accent
+      [[pdfT.metricCol, pdfT.valueCol]]
     )
+
+    const fmtRndStatus = (rnd: Round | undefined) => {
+      if (!rnd) return '—'
+      const isDone =
+        rnd.status === 'completed' ||
+        rnd.isLocked ||
+        (rnd.matches.length > 0 &&
+          rnd.matches.every((m) => m.awayTeamId === null || m.games.every((g) => g.result !== null && g.result !== 'DISPUTED')))
+      if (isDone) return lang === 'ru' ? 'Завершён' : lang === 'kz' ? 'Аяқталды' : 'Completed'
+      if (rnd.status === 'published' || rnd.status === 'in_progress') {
+        return lang === 'ru' ? 'Идёт' : lang === 'kz' ? 'Жүруде' : 'Active'
+      }
+      return rnd.status || '—'
+    }
+
+    if (analytics.resultsByRound.length > 0) {
+      this.renderEditorialTable(
+        {
+          head: [
+            [
+              pdfT.roundTitle,
+              pdfT.statusCol,
+              rptT.playedCol,
+              `${pdfT.winsAbbr} (1-0)`,
+              `${pdfT.winsAbbr} (0-1)`,
+              pdfT.drawsAbbr,
+              rptT.byesCol,
+              lang === 'ru' ? 'Техн.' : lang === 'kz' ? 'Техн.' : pdfT.forfeits,
+            ],
+          ],
+          body: analytics.resultsByRound.map((rb) => {
+            const rnd = sortedRounds.find((r) => r.roundNumber === rb.roundNumber)
+            return [
+              String(rb.roundNumber),
+              fmtRndStatus(rnd),
+              String(rb.totalGames),
+              String(rb.whiteWins),
+              String(rb.blackWins),
+              String(rb.draws),
+              String(rb.byes),
+              String(rb.forfeits),
+            ]
+          }),
+          columnStyles: {
+            0: { cellWidth: 18.0, halign: 'center', fontStyle: 'bold' },
+            1: { cellWidth: 32.0, halign: 'center' },
+            2: { cellWidth: 26.0, halign: 'center' },
+            3: { cellWidth: 22.0, halign: 'center' },
+            4: { cellWidth: 22.0, halign: 'center' },
+            5: { cellWidth: 20.0, halign: 'center' },
+            6: { cellWidth: 20.0, halign: 'center' },
+            7: { cellWidth: 24.6, halign: 'center' },
+          },
+        },
+        true
+      )
+    }
+
+    if (analytics.repeatEncounters > 0) {
+      this.doc.setFont(this.fonts.serif, 'bold')
+      this.doc.setFontSize(8.5)
+      this.doc.setTextColor(...this.scheme.accent)
+      const msg = `${pdfT.repeatPairingsWarning} ${analytics.repeatEncounters}`
+      this.doc.text(msg, REF_A4.marginX, this.y)
+      this.y += 5
+    }
+  }
+
+  private renderDedicatedRoundPages(
+    tournament: Tournament,
+    participants: Participant[],
+    teams: Team[],
+    players: Player[],
+    sortedRounds: Round[],
+    lang: Language
+  ) {
+    const dict = getTranslationsForLanguage(lang)
+    const pdfT = dict.v3.pdf
+    const isInd = tournament.tournamentType === 'individual'
+
+    if (sortedRounds.length === 0) {
+      this.startEditorialPage(pdfT.protocolsSection, pdfT.noGamesYet)
+      return
+    }
+
+    const pMap = new Map(participants.map((p) => [p.id, p]))
+    const tMap = new Map(teams.map((tm) => [tm.id, tm]))
+    const plMap = new Map(players.map((pl) => [pl.id, pl]))
+
+    // Precompute authoritative cumulative points after each round for rich round tables
+    const roundPointsMaps: Array<Map<string, number>> = sortedRounds.map((_, rIdx) => {
+      const prefixRounds = sortedRounds.slice(0, rIdx + 1)
+      if (isInd) {
+        const rows = calculateIndividualTournamentStandings({ ...tournament, rounds: prefixRounds }, participants, 'all')
+        return new Map(rows.map((r) => [r.participantId, r.points]))
+      }
+      const tRows =
+        tournament.format === 'swiss'
+          ? calculateSwissTeamStandings({ ...tournament, rounds: prefixRounds }, teams, players, 'all')
+          : tournament.format === 'knockout'
+            ? calculateKnockoutStandings({ ...tournament, rounds: prefixRounds }, teams, players, 'all')
+            : calculateTeamStandings(teams, players, prefixRounds, tournament.rankingMode, 'all')
+      return new Map(tRows.map((r) => [r.teamId, r.points]))
+    })
+
+    for (let rIdx = 0; rIdx < sortedRounds.length; rIdx++) {
+      const round = sortedRounds[rIdx]
+      const scoreAfterRound = roundPointsMaps[rIdx]
+
+      let whiteW = 0
+      let blackW = 0
+      let draws = 0
+      let byes = 0
+      for (const m of round.matches) {
+        if (m.awayTeamId === null) {
+          byes++
+          continue
+        }
+        for (const g of m.games) {
+          if (g.result === '1-0') whiteW++
+          else if (g.result === '0-1') blackW++
+          else if (g.result === '0.5-0.5') draws++
+          else if (g.result === 'BYE') byes++
+        }
+      }
+
+      const subtitlePairsLabel = lang === 'ru' ? 'Пар' : lang === 'kz' ? 'Жұп' : 'Pairings'
+      const subtitleByeLabel = lang === 'ru' ? 'БАЙ' : 'BYE'
+      const sortedMatches = [...round.matches].sort(
+        (a, b) => (a.boardNumber ?? Number.MAX_SAFE_INTEGER) - (b.boardNumber ?? Number.MAX_SAFE_INTEGER)
+      )
+      const subtitle = `${pdfT.roundProtocolSubtitle} (${subtitlePairsLabel}: ${sortedMatches.length} • 1-0: ${whiteW} • 0-1: ${blackW} • 1/2: ${draws}${byes > 0 ? ` • ${subtitleByeLabel}: ${byes}` : ''})`
+      this.startEditorialPage(`${pdfT.roundProtocolPrefix} ${round.roundNumber}`, subtitle)
+
+      if (sortedMatches.length === 0) {
+        this.doc.setFont(this.fonts.serif, 'normal')
+        this.doc.setFontSize(9.5)
+        this.doc.setTextColor(...this.scheme.slate)
+        this.doc.text(pdfT.noGamesYet, REF_A4.marginX, this.y + 4)
+        continue
+      }
+
+      if (isInd) {
+        const rows = sortedMatches.map((m, idx) => {
+          const board = String(m.boardNumber ?? idx + 1)
+          const white = pMap.get(m.homeTeamId)
+          const black = m.awayTeamId ? pMap.get(m.awayTeamId) : undefined
+          const wName = white ? (white.rating ? `${white.fullName} (${white.rating})` : white.fullName) : m.homeTeamId
+          const bName =
+            m.awayTeamId === null
+              ? dict.v3.rounds.bye
+              : black
+                ? black.rating
+                  ? `${black.fullName} (${black.rating})`
+                  : black.fullName
+                : m.awayTeamId
+          const wPts = scoreAfterRound.get(m.homeTeamId)
+          const bPts = m.awayTeamId ? scoreAfterRound.get(m.awayTeamId) : undefined
+          const res = fmtGameResultLabel(m.games[0]?.result, m.awayTeamId === null, lang)
+          return [
+            board,
+            wName,
+            wPts !== undefined ? fmtDecimalScore(wPts, 1) : '—',
+            bName,
+            bPts !== undefined ? fmtDecimalScore(bPts, 1) : '—',
+            res,
+          ]
+        })
+
+        this.renderEditorialTable(
+          {
+            head: [[pdfT.board, pdfT.white, pdfT.points, pdfT.black, pdfT.points, pdfT.result]],
+            body: rows,
+            columnStyles: {
+              0: { cellWidth: 14.0, halign: 'center', fontStyle: 'bold' },
+              1: { cellWidth: 62.0, halign: 'left' },
+              2: { cellWidth: 13.0, halign: 'right' },
+              3: { cellWidth: 62.0, halign: 'left' },
+              4: { cellWidth: 13.0, halign: 'right' },
+              5: { cellWidth: 20.6, halign: 'center', fontStyle: 'bold' },
+            },
+          },
+          rows.length > 24
+        )
+      } else {
+        const matchRows = sortedMatches.map((m, idx) => {
+          const board = String(m.boardNumber ?? idx + 1)
+          const hName = tMap.get(m.homeTeamId)?.name || m.homeTeamId
+          const aName = m.awayTeamId ? tMap.get(m.awayTeamId)?.name || m.awayTeamId : dict.v3.rounds.bye
+          const score = calculateMatchScore(m, players)
+          const res = m.awayTeamId === null ? dict.v3.rounds.bye : `${score.home} : ${score.away}`
+          const hPts = scoreAfterRound.get(m.homeTeamId)
+          const aPts = m.awayTeamId ? scoreAfterRound.get(m.awayTeamId) : undefined
+          return [
+            board,
+            hName,
+            hPts !== undefined ? fmtDecimalScore(hPts, 1) : '—',
+            aName,
+            aPts !== undefined ? fmtDecimalScore(aPts, 1) : '—',
+            res,
+          ]
+        })
+
+        this.renderEditorialTable(
+          {
+            head: [[pdfT.board, pdfT.white, pdfT.points, pdfT.black, pdfT.points, pdfT.result]],
+            body: matchRows,
+            columnStyles: {
+              0: { cellWidth: 14.0, halign: 'center', fontStyle: 'bold' },
+              1: { cellWidth: 60.0, halign: 'left', fontStyle: 'bold' },
+              2: { cellWidth: 13.0, halign: 'right' },
+              3: { cellWidth: 60.0, halign: 'left', fontStyle: 'bold' },
+              4: { cellWidth: 13.0, halign: 'right' },
+              5: { cellWidth: 24.6, halign: 'center', fontStyle: 'bold' },
+            },
+          },
+          true
+        )
+
+        // Detailed Individual Desk Games on the same dedicated Round page
+        const deskRows: string[][] = []
+        sortedMatches.forEach((m, mIdx) => {
+          const mb = String(m.boardNumber ?? mIdx + 1)
+          m.games.forEach((g) => {
+            const wPl = g.whitePlayerId ? plMap.get(g.whitePlayerId)?.name || g.whitePlayerId : dict.v3.rounds.bye
+            const bPl = g.blackPlayerId ? plMap.get(g.blackPlayerId)?.name || g.blackPlayerId : dict.v3.rounds.bye
+            deskRows.push([
+              mb,
+              String(g.deskNumber),
+              wPl,
+              bPl,
+              fmtGameResultLabel(g.result, m.awayTeamId === null || g.result === 'BYE', lang),
+            ])
+          })
+        })
+        if (deskRows.length > 0) {
+          this.renderEditorialTable(
+            {
+              head: [[pdfT.teamName, pdfT.board, pdfT.white, pdfT.black, pdfT.result]],
+              body: deskRows,
+              columnStyles: {
+                0: { cellWidth: 18.0, halign: 'center', fontStyle: 'bold' },
+                1: { cellWidth: 14.0, halign: 'center' },
+                2: { cellWidth: 64.0, halign: 'left' },
+                3: { cellWidth: 64.0, halign: 'left' },
+                4: { cellWidth: 24.6, halign: 'center', fontStyle: 'bold' },
+              },
+            },
+            true
+          )
+        }
+      }
+    }
+  }
+
+  private renderApprovalPage(tournament: Tournament, lang: Language) {
+    const pdfT = getTranslationsForLanguage(lang).v3.pdf
+    this.startEditorialPage(pdfT.approvalTitle, pdfT.approvalSubtitle)
+
+    this.doc.setFont(this.fonts.serif, 'normal')
+    this.doc.setFontSize(10.5)
+    this.doc.setTextColor(...this.scheme.ink)
+    const clauseLines = this.doc.splitTextToSize(pdfT.approvalClause, REF_A4.contentW)
+    this.doc.text(clauseLines, REF_A4.marginX, this.y)
+    this.y += clauseLines.length * 4.6 + 4.5
+
+    this.doc.setFont(this.fonts.serif, 'normal')
+    this.doc.setFontSize(9.2)
+    this.doc.setTextColor(...this.scheme.slate)
+    const discLines = this.doc.splitTextToSize(pdfT.approvalDisclaimer, REF_A4.contentW)
+    this.doc.text(discLines, REF_A4.marginX, this.y)
+    this.y += discLines.length * 4.2 + 12
+
+    // Official horizontal signature lines matching Reference Page 17
+    const rows: Array<{ label: string; name: string }> = [
+      { label: pdfT.chiefArbiter, name: tournament.arbiter || '________________________' },
+      { label: pdfT.organizer, name: tournament.organization || pdfT.universityHeader },
+      { label: pdfT.approvalDate, name: '________________________' },
+    ]
+
+    for (const r of rows) {
+      this.doc.setFont(this.fonts.serif, 'bold')
+      this.doc.setFontSize(10.0)
+      this.doc.setTextColor(...this.scheme.ink)
+      const labelLines = this.doc.splitTextToSize(r.label, 70)
+      this.doc.text(labelLines, REF_A4.marginX + 2.5, this.y)
+
+      this.doc.setDrawColor(...this.scheme.slate)
+      this.doc.setLineWidth(0.21)
+      this.doc.line(88.0, this.y, 130.0, this.y)
+
+      this.doc.setFont(this.fonts.serif, 'normal')
+      this.doc.setFontSize(9.5)
+      this.doc.setTextColor(...this.scheme.slate)
+      const nameLines = this.doc.splitTextToSize(`/${r.name}/`, 63.0)
+      this.doc.text(nameLines, 133.5, this.y)
+
+      const maxLines = Math.max(labelLines.length, nameLines.length)
+      this.y += Math.max(14, maxLines * 4.5 + 9)
+    }
+
+    this.y += 4
+    this.doc.setFont(this.fonts.serif, 'bold')
+    this.doc.setFontSize(10.0)
+    this.doc.setTextColor(...this.scheme.accent)
+    const locDate = [tournament.venue, tournament.date].filter(Boolean).join('  •  ')
+    if (locDate) {
+      this.doc.text(locDate, REF_A4.marginX, this.y)
+    }
   }
 
   // ==========================================================================
-  // C1. PRINTABLE ONE-PAGE A4 ROUND PAIRING SHEET
+  // PRINTABLE ONE-PAGE A4 ROUND PAIRING SHEET (matches Editorial Theme)
   // ==========================================================================
 
   private buildOnePageRoundSheet(
@@ -604,36 +1392,39 @@ class V3PdfBuilder {
     roundIndex: number,
     lang: Language,
     brandTitle: string,
-    accent: [number, number, number],
     logoDataUrl?: string | null
   ) {
     const dict = getTranslationsForLanguage(lang)
     const pdfT = dict.v3.pdf
     const round: Round | undefined = tournament.rounds[roundIndex] ?? tournament.rounds[tournament.rounds.length - 1]
 
-    const logoW = addLogoScaled(this.doc, logoDataUrl, A4.marginX, 12, 12)
-    const hx = logoW > 0 ? A4.marginX + logoW + 4 : A4.marginX
+    const logoDim = drawScaledLogo(this.doc, logoDataUrl, REF_A4.marginX, 12, 11, 20)
+    const hx = logoDim.width > 0 ? REF_A4.marginX + logoDim.width + 4 : REF_A4.marginX
 
-    this.doc.setFont(this.fonts.sans, 'bold')
+    this.doc.setFont(this.fonts.serif, 'bold')
     this.doc.setFontSize(8.5)
-    this.doc.setTextColor(...accent)
+    this.doc.setTextColor(...this.scheme.accent)
     this.doc.text(brandTitle, hx, 16)
 
     this.doc.setFont(this.fonts.serif, 'bold')
-    this.doc.setFontSize(13)
-    this.doc.setTextColor(24, 24, 27)
+    this.doc.setFontSize(13.5)
+    this.doc.setTextColor(...this.scheme.ink)
     const roundTitle = round ? `${pdfT.pairingSheetTitle} — ${pdfT.roundTitle} ${round.roundNumber}` : pdfT.pairingSheetTitle
     this.doc.text(roundTitle, hx, 21.5)
 
-    this.doc.setFont(this.fonts.sans, 'normal')
+    this.doc.setFont(this.fonts.serif, 'normal')
     this.doc.setFontSize(8.5)
-    this.doc.setTextColor(82, 82, 91)
-    this.doc.text(`${tournament.name}   •   ${tournament.date || ''}`, A4.marginX, 29)
-    this.y = 33
+    this.doc.setTextColor(...this.scheme.slate)
+    this.doc.text(`${tournament.name}   •   ${tournament.date || ''}`, REF_A4.marginX, 28.5)
+
+    this.doc.setDrawColor(...this.scheme.accentRule)
+    this.doc.setLineWidth(0.32)
+    this.doc.line(REF_A4.marginX, 31.2, REF_A4.width - REF_A4.marginX, 31.2)
+    this.y = 34
 
     if (!round || round.matches.length === 0) {
       this.doc.setFontSize(10)
-      this.doc.text(pdfT.noGamesYet, A4.marginX, this.y + 6)
+      this.doc.text(pdfT.noGamesYet, REF_A4.marginX, this.y + 6)
       return
     }
 
@@ -643,68 +1434,71 @@ class V3PdfBuilder {
 
     const rows = round.matches.map((m, idx) => {
       const board = String(m.boardNumber ?? idx + 1)
-      const whiteName = isInd ? (pMap.get(m.homeTeamId) || m.homeTeamId) : (tMap.get(m.homeTeamId) || m.homeTeamId)
+      const whiteName = isInd ? pMap.get(m.homeTeamId) || m.homeTeamId : tMap.get(m.homeTeamId) || m.homeTeamId
       const blackName =
         m.awayTeamId === null
           ? dict.v3.rounds.bye
           : isInd
-            ? (pMap.get(m.awayTeamId) || m.awayTeamId)
-            : (tMap.get(m.awayTeamId) || m.awayTeamId)
+            ? pMap.get(m.awayTeamId) || m.awayTeamId
+            : tMap.get(m.awayTeamId) || m.awayTeamId
 
       return [board, whiteName, blackName, m.awayTeamId === null ? dict.v3.rounds.byePoint : '_____ : _____']
     })
 
-    // Dynamically scale row density so any tournament size fits strictly on ONE A4 page!
-    // Available vertical height after header (~33mm) and footer/volunteer notes (~34mm) = ~212mm
-    const rowCount = rows.length
+    // Dynamically fit ANY pairing table size cleanly on ONE A4 sheet
     const availableHeightMm = 210
-    const rowBudgetMm = availableHeightMm / Math.max(1, rowCount + 1)
-    const fontSize = Math.max(6.5, Math.min(9.5, rowBudgetMm * 0.58))
-    const cellPadding = Math.max(0.8, Math.min(2.6, rowBudgetMm * 0.16))
+    const rowBudgetMm = availableHeightMm / Math.max(1, rows.length + 1)
+    const fontSize = Math.max(6.2, Math.min(9.0, rowBudgetMm * 0.56))
+    const cellPadding = Math.max(0.75, Math.min(2.2, rowBudgetMm * 0.15))
 
     autoTable(this.doc, {
       startY: this.y,
-      margin: { left: A4.marginX, right: A4.marginX, top: A4.topY, bottom: 26 },
+      margin: { left: REF_A4.marginX, right: REF_A4.marginX, top: REF_A4.bodyTopY, bottom: 26 },
+      tableWidth: REF_A4.contentW,
       pageBreak: 'avoid',
       rowPageBreak: 'avoid',
       head: [[pdfT.board, pdfT.white, pdfT.black, pdfT.result]],
       body: rows,
       styles: {
-        font: this.fonts.sans,
+        font: this.fonts.serif,
         fontSize,
         cellPadding,
-        textColor: [24, 24, 27],
-        lineColor: [203, 213, 225],
+        textColor: this.scheme.ink,
+        lineColor: this.scheme.border,
         lineWidth: 0.15,
         overflow: 'ellipsize',
       },
       headStyles: {
-        font: this.fonts.sans,
+        font: this.fonts.serif,
         fontStyle: 'bold',
-        fontSize: Math.min(9, fontSize + 0.5),
-        fillColor: accent,
-        textColor: [255, 255, 255],
+        fontSize: Math.min(8.8, fontSize + 0.5),
+        fillColor: this.scheme.accentRule,
+        textColor: this.scheme.white,
+        halign: 'center',
+      },
+      alternateRowStyles: {
+        fillColor: this.scheme.iceRow,
       },
       columnStyles: {
-        0: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
-        1: { cellWidth: 66 },
-        2: { cellWidth: 66 },
-        3: { cellWidth: 32, halign: 'center' },
+        0: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+        1: { cellWidth: 66.3 },
+        2: { cellWidth: 66.3 },
+        3: { cellWidth: 34, halign: 'center' },
       },
     })
 
     const tableEndY = this.doc.lastAutoTable?.finalY ?? 240
-    const notesY = Math.min(tableEndY + 6, A4.height - 30)
-    this.doc.setDrawColor(203, 213, 225)
-    this.doc.rect(A4.marginX, notesY, A4.width - A4.marginX * 2, 14)
-    this.doc.setFont(this.fonts.sans, 'bold')
-    this.doc.setFontSize(8)
-    this.doc.setTextColor(82, 82, 91)
-    this.doc.text(`${pdfT.volunteerNotes}:`, A4.marginX + 3, notesY + 5)
+    const notesY = Math.min(tableEndY + 5.5, REF_A4.height - 30)
+    this.doc.setDrawColor(...this.scheme.border)
+    this.doc.rect(REF_A4.marginX, notesY, REF_A4.contentW, 13.5)
+    this.doc.setFont(this.fonts.serif, 'bold')
+    this.doc.setFontSize(8.0)
+    this.doc.setTextColor(...this.scheme.slate)
+    this.doc.text(`${pdfT.volunteerNotes}:`, REF_A4.marginX + 3, notesY + 5)
   }
 
   // ==========================================================================
-  // C2. PRINTABLE FINAL STANDINGS SHEET
+  // PRINTABLE FINAL STANDINGS SHEET
   // ==========================================================================
 
   private buildFinalStandingsSheet(
@@ -714,271 +1508,90 @@ class V3PdfBuilder {
     players: Player[],
     lang: Language,
     brandTitle: string,
-    accent: [number, number, number],
-    logoDataUrl?: string | null
+    narxozLogo?: string | null,
+    curiusLogo?: string | null
   ) {
     const pdfT = getTranslationsForLanguage(lang).v3.pdf
-    const logoW = addLogoScaled(this.doc, logoDataUrl, A4.marginX, 13, 12)
-    const hx = logoW > 0 ? A4.marginX + logoW + 4 : A4.marginX
-
-    this.doc.setFont(this.fonts.sans, 'bold')
-    this.doc.setFontSize(9)
-    this.doc.setTextColor(...accent)
-    this.doc.text(brandTitle, hx, 18)
+    const primaryLogo = resolveBrandingTemplate(tournament) === 'narxoz' ? narxozLogo : curiusLogo
+    const logoDim = drawScaledLogo(this.doc, primaryLogo, REF_A4.marginX, 13, 12, 22)
+    const hx = logoDim.width > 0 ? REF_A4.marginX + logoDim.width + 4 : REF_A4.marginX
 
     this.doc.setFont(this.fonts.serif, 'bold')
-    this.doc.setFontSize(14)
-    this.doc.setTextColor(24, 24, 27)
-    this.doc.text(`${pdfT.standingsSheetTitle}: ${tournament.name}`, hx, 24)
-    this.y = 32
+    this.doc.setFontSize(8.8)
+    this.doc.setTextColor(...this.scheme.accent)
+    this.doc.text(brandTitle, hx, 17.5)
 
-    this.renderOverallStandingsTable(tournament, participants, teams, players, lang, accent)
-    this.drawSignatureArea(tournament, lang)
-  }
+    this.doc.setFont(this.fonts.serif, 'bold')
+    this.doc.setFontSize(14.5)
+    this.doc.setTextColor(...this.scheme.ink)
+    this.doc.text(`${pdfT.standingsSheetTitle}: ${tournament.name}`, hx, 23.8)
+    this.doc.setDrawColor(...this.scheme.accentRule)
+    this.doc.setLineWidth(0.32)
+    this.doc.line(REF_A4.marginX, 29.0, REF_A4.width - REF_A4.marginX, 29.0)
+    this.y = 33.5
 
-  // ==========================================================================
-  // SHARED SECTION RENDERERS
-  // ==========================================================================
-
-  private renderOverallStandingsTable(
-    tournament: Tournament,
-    participants: Participant[],
-    teams: Team[],
-    players: Player[],
-    lang: Language,
-    accent: [number, number, number]
-  ) {
-    const dict = getTranslationsForLanguage(lang)
-    const pdfT = dict.v3.pdf
-    const rptT = dict.v3.reports
     if (tournament.tournamentType === 'individual') {
       const overall = calculateIndividualTournamentStandings(tournament, participants, 'all')
-      this.renderTable(
+      const rptT = getTranslationsForLanguage(lang).v3.reports
+      this.renderEditorialTable(
         {
-          head: [[pdfT.rank, pdfT.name, pdfT.points, rptT.wdlCol, pdfT.bhCut1, pdfT.bh, pdfT.category]],
+          head: [[pdfT.rank, pdfT.name, pdfT.category, pdfT.points, rptT.wdlCol, pdfT.bhCut1, pdfT.bh]],
           body: overall.map((s) => [
             s.tiedRankLabel,
             s.fullName,
-            String(s.points),
+            fmtGenderLabel(s.gender, lang),
+            fmtDecimalScore(s.points, 1),
             `${s.wins}-${s.draws}-${s.losses}`,
-            s.buchholzCut1.toFixed(1),
-            s.buchholz.toFixed(1),
-            fmtGender(s.gender, lang),
+            fmtDecimalScore(s.buchholzCut1, 1),
+            fmtDecimalScore(s.buchholz, 1),
           ]),
           columnStyles: {
             0: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
-            2: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
-            3: { cellWidth: 18, halign: 'center' },
-            4: { cellWidth: 22, halign: 'center' },
-            5: { cellWidth: 22, halign: 'center' },
-          },
-        },
-        accent
-      )
-      return
-    }
-
-    const teamRows =
-      tournament.format === 'swiss'
-        ? calculateSwissTeamStandings(tournament, teams, players, 'all')
-        : tournament.format === 'knockout'
-          ? calculateKnockoutStandings(tournament, teams, players, 'all')
-          : calculateTeamStandings(teams, players, tournament.rounds, tournament.rankingMode, 'all')
-
-    this.renderTable(
-      {
-        head: [[pdfT.rank, pdfT.teamName, pdfT.points, pdfT.wins, pdfT.bhCut1, pdfT.bh]],
-        body: teamRows.map((r) => [
-          String(r.rank),
-          r.teamName,
-          String(r.points),
-          String(r.matchWins),
-          (r.buchholzCut1 ?? r.tbDesk).toFixed(1),
-          (r.buchholz ?? r.tbBlack).toFixed(1),
-        ]),
-        columnStyles: {
-          0: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
-          2: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
-        },
-      },
-      accent
-    )
-  }
-
-  private renderCategoryStandingsSection(
-    tournament: Tournament,
-    participants: Participant[],
-    teams: Team[],
-    players: Player[],
-    lang: Language,
-    accent: [number, number, number]
-  ) {
-    const dict = getTranslationsForLanguage(lang)
-    const pdfT = dict.v3.pdf
-    const rptT = dict.v3.reports
-    if (tournament.tournamentType === 'individual') {
-      const overall = calculateIndividualTournamentStandings(tournament, participants, 'all')
-      const overallRankMap = new Map(overall.map((s) => [s.participantId, s.tiedRankLabel]))
-      const bundle = splitCategoryStandings(overall, tournament.regulations?.categories)
-
-      this.drawSectionBar(`${pdfT.menCategory} (${pdfT.prizePositions}: 1–3)`, accent)
-      this.renderTable(
-        {
-          head: [[rptT.categoryRankCol, rptT.overallRankCol, pdfT.name, pdfT.points, rptT.wdlCol, pdfT.bhCut1, pdfT.bh]],
-          body: bundle.men.map((s) => [
-            s.tiedRankLabel,
-            overallRankMap.get(s.participantId) || '—',
-            s.fullName,
-            String(s.points),
-            `${s.wins}-${s.draws}-${s.losses}`,
-            s.buchholzCut1.toFixed(1),
-            s.buchholz.toFixed(1),
-          ]),
-          columnStyles: {
-            0: { cellWidth: 14, halign: 'center', fontStyle: 'bold' },
-            1: { cellWidth: 14, halign: 'center' },
-            3: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+            1: { cellWidth: 66.6 },
+            2: { cellWidth: 24, halign: 'center' },
+            3: { cellWidth: 16, halign: 'right', fontStyle: 'bold' },
             4: { cellWidth: 18, halign: 'center' },
+            5: { cellWidth: 22, halign: 'right' },
+            6: { cellWidth: 22, halign: 'right' },
           },
         },
-        accent
+        true
       )
+    } else {
+      const teamRows =
+        tournament.format === 'swiss'
+          ? calculateSwissTeamStandings(tournament, teams, players, 'all')
+          : tournament.format === 'knockout'
+            ? calculateKnockoutStandings(tournament, teams, players, 'all')
+            : calculateTeamStandings(teams, players, tournament.rounds, tournament.rankingMode, 'all')
 
-      this.drawSectionBar(pdfT.womenCategory, accent)
-      if (!bundle.femalePrizesAwarded) {
-        this.doc.setFont(this.fonts.sans, 'bold')
-        this.doc.setFontSize(8.5)
-        this.doc.setTextColor(146, 64, 14)
-        const noticeLines = this.doc.splitTextToSize(pdfT.femalePrizesOmitted, A4.width - A4.marginX * 2)
-        this.doc.text(noticeLines, A4.marginX, this.y)
-        this.y += noticeLines.length * 4.5 + 3
-      }
-      if (bundle.women.length > 0) {
-        this.renderTable(
-          {
-            head: [[rptT.categoryRankCol, rptT.overallRankCol, pdfT.name, pdfT.points, rptT.wdlCol, pdfT.bhCut1, pdfT.bh]],
-            body: bundle.women.map((s) => [
-              s.tiedRankLabel,
-              overallRankMap.get(s.participantId) || '—',
-              s.fullName,
-              String(s.points),
-              `${s.wins}-${s.draws}-${s.losses}`,
-              s.buchholzCut1.toFixed(1),
-              s.buchholz.toFixed(1),
-            ]),
-            columnStyles: {
-              0: { cellWidth: 14, halign: 'center', fontStyle: 'bold' },
-              1: { cellWidth: 14, halign: 'center' },
-              3: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
-              4: { cellWidth: 18, halign: 'center' },
-            },
-          },
-          accent
-        )
-      }
-      return
-    }
-
-    // Team tournament top prize places
-    const teamRows =
-      tournament.format === 'swiss'
-        ? calculateSwissTeamStandings(tournament, teams, players, 'all')
-        : calculateTeamStandings(teams, players, tournament.rounds, tournament.rankingMode, 'all')
-
-    this.renderTable(
-      {
-        head: [[pdfT.prizePositions, pdfT.teamName, pdfT.points]],
-        body: teamRows.slice(0, 3).map((r) => [String(r.rank), r.teamName, String(r.points)]),
-      },
-      accent
-    )
-  }
-
-  private renderRoundProtocolsSection(
-    tournament: Tournament,
-    participants: Participant[],
-    teams: Team[],
-    players: Player[],
-    lang: Language,
-    accent: [number, number, number]
-  ) {
-    const dict = getTranslationsForLanguage(lang)
-    const pdfT = dict.v3.pdf
-    const isInd = tournament.tournamentType === 'individual'
-    const pMap = new Map(participants.map((p) => [p.id, p.fullName]))
-    const tMap = new Map(teams.map((tm) => [tm.id, tm.name]))
-
-    if (tournament.rounds.length === 0) {
-      this.doc.setFont(this.fonts.sans, 'normal')
-      this.doc.setFontSize(9)
-      this.doc.text(pdfT.noGamesYet, A4.marginX, this.y + 4)
-      this.y += 10
-      return
-    }
-
-    for (const r of tournament.rounds) {
-      this.drawSectionBar(`${pdfT.roundTitle} ${r.roundNumber}`, accent)
-      const body = r.matches.map((m, idx) => {
-        const board = String(m.boardNumber ?? idx + 1)
-        if (isInd) {
-          const wName = pMap.get(m.homeTeamId) || m.homeTeamId
-          const bName = m.awayTeamId ? (pMap.get(m.awayTeamId) || m.awayTeamId) : dict.v3.rounds.bye
-          const res = fmtResult(m.games[0]?.result, m.awayTeamId === null, lang)
-          return [board, wName, bName, res]
-        }
-        const hName = tMap.get(m.homeTeamId) || m.homeTeamId
-        const aName = m.awayTeamId ? (tMap.get(m.awayTeamId) || m.awayTeamId) : dict.v3.rounds.bye
-        const score = calculateMatchScore(m, players)
-        const res = m.awayTeamId === null ? dict.v3.rounds.bye : `${score.home} : ${score.away}`
-        return [board, hName, aName, res]
-      })
-
-      this.renderTable(
+      this.renderEditorialTable(
         {
-          head: [[pdfT.board, pdfT.white, pdfT.black, pdfT.result]],
-          body,
+          head: [[pdfT.rank, pdfT.teamName, pdfT.points, pdfT.winsAbbr, pdfT.drawsAbbr, pdfT.lossesAbbr, pdfT.bhCut1, pdfT.bh]],
+          body: teamRows.map((r) => [
+            String(r.rank),
+            r.teamName,
+            fmtDecimalScore(r.points, 1),
+            String(r.matchWins),
+            String(r.matchDraws),
+            String(r.matchLosses),
+            fmtDecimalScore(r.buchholzCut1 ?? r.tbDesk, 1),
+            fmtDecimalScore(r.buchholz ?? r.tbBlack, 1),
+          ]),
           columnStyles: {
-            0: { cellWidth: 16, halign: 'center', fontStyle: 'bold' },
-            3: { cellWidth: 28, halign: 'center', fontStyle: 'bold' },
+            0: { cellWidth: 15, halign: 'center', fontStyle: 'bold' },
+            1: { cellWidth: 70.6 },
+            2: { cellWidth: 18, halign: 'right', fontStyle: 'bold' },
+            3: { cellWidth: 12, halign: 'center' },
+            4: { cellWidth: 12, halign: 'center' },
+            5: { cellWidth: 12, halign: 'center' },
+            6: { cellWidth: 22.5, halign: 'right' },
+            7: { cellWidth: 22.5, halign: 'right' },
           },
         },
-        accent
+        false
       )
     }
-  }
-
-  private drawSignatureArea(tournament: Tournament, lang: Language) {
-    const pdfT = getTranslationsForLanguage(lang).v3.pdf
-    if (this.y > A4.height - 46) {
-      this.doc.addPage()
-      this.y = A4.topY
-    }
-
-    const colW = (A4.width - A4.marginX * 2 - 14) / 2
-    this.doc.setDrawColor(148, 163, 184)
-    this.doc.setLineWidth(0.3)
-
-    // Arbiter
-    this.doc.setFont(this.fonts.sans, 'bold')
-    this.doc.setFontSize(8.5)
-    this.doc.setTextColor(24, 24, 27)
-    this.doc.text(pdfT.signatureArbiter, A4.marginX, this.y + 4)
-    this.doc.setFont(this.fonts.sans, 'normal')
-    this.doc.text(tournament.arbiter || '________________', A4.marginX, this.y + 9)
-    this.doc.line(A4.marginX, this.y + 18, A4.marginX + colW, this.y + 18)
-
-    // Organizer
-    const rx = A4.marginX + colW + 14
-    this.doc.setFont(this.fonts.sans, 'bold')
-    this.doc.text(pdfT.signatureOrganizer, rx, this.y + 4)
-    this.doc.setFont(this.fonts.sans, 'normal')
-    this.doc.text(tournament.organization || '________________', rx, this.y + 9)
-    this.doc.line(rx, this.y + 18, rx + colW, this.y + 18)
-
-    // Approval date
-    this.doc.setFont(this.fonts.sans, 'bold')
-    this.doc.text(`${pdfT.approvalDate}: ________________________`, A4.marginX, this.y + 27)
-    this.y += 32
   }
 }
 
@@ -1001,17 +1614,14 @@ export async function generateV3Report(
   players: Player[] = [],
   options: V3ReportOptions = {}
 ): Promise<jsPDF> {
-  const template =
-    kind === 'narxoz_official'
-      ? 'narxoz'
-      : kind === 'curius_application'
-        ? 'curius'
-        : resolveBrandingTemplate(tournament)
-  const brand = getBrandingConfig(template, options.language ?? 'en')
-  const logoDataUrl = await loadBrandingLogoDataUrl(brand.logoPath, options.logoDataUrl)
+  const [narxozLogoDataUrl, curiusLogoDataUrl] = await Promise.all([
+    loadBrandingLogoDataUrl('/narxoz.png', options.narxozLogoDataUrl),
+    loadBrandingLogoDataUrl('/newlogo.png', options.curiusLogoDataUrl),
+  ])
 
   return buildV3ReportSync(kind, tournament, participants, teams, players, {
     ...options,
-    logoDataUrl,
+    narxozLogoDataUrl,
+    curiusLogoDataUrl,
   })
 }

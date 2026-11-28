@@ -1020,6 +1020,7 @@ export async function publishPublicTournament(
   try {
     const res = await fetch('/api/public/sync', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         tournamentCode: roster.tournamentCode,

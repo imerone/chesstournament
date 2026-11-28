@@ -167,7 +167,7 @@ export default function TournamentDashboard() {
         teams={teams}
         players={players}
         accentHex={brand.accentHex}
-        qrSize={112}
+        qrSize={96}
       />
 
       {/* Live Status Strip */}

@@ -113,6 +113,12 @@ export function computeTournamentAnalytics(
       }
 
       for (const game of match.games) {
+        if (match.awayTeamId === null || game.result === 'BYE') {
+          byes++
+          rb.byes++
+          continue
+        }
+
         totalGames++
         rb.totalGames++
 
@@ -167,10 +173,6 @@ export function computeTournamentAnalytics(
             forfeits++
             doubleForfeits++
             rb.forfeits++
-            break
-          case 'BYE':
-            byes++
-            rb.byes++
             break
         }
       }

@@ -58,7 +58,13 @@ import { buildPublicSpectatorRoster, publishPublicTournament } from '../lib/spec
 const STORAGE_KEY = 'curius-workspace-state'
 const BACKUP_PRE_V3_KEY = 'curius-backup-v2-pre-migration'
 const SNAPSHOTS_KEY = 'curius-recovery-snapshots'
+const LEGACY_MIGRATED_FLAG = 'curius-workspace-migrated-v4'
+const DIRTY_KEY = 'curius-ws-dirty'
 const MAX_RECOVERY_SNAPSHOTS = 10
+
+function scopedKey(base: string, userId: string): string {
+  return `${base}:${userId}`
+}
 
 export interface RecoverySnapshot {
   id: string
@@ -89,11 +95,21 @@ interface WorkspaceState {
   language: Language
   sidebarCollapsed: boolean
 
-  // Initialization
+  // Owner & Initialization
+  ownerUserId: string | null
+  ownerName: string | null
+  ownerRole: string | null
   isInitialized: boolean
 
   // Warnings (ephemeral, not persisted)
   warnings: string[]
+}
+
+export interface WorkspaceOwnerUser {
+  id: string
+  username?: string
+  name: string
+  role: string
 }
 
 export interface AuditActor {
@@ -103,8 +119,11 @@ export interface AuditActor {
 }
 
 interface WorkspaceStore extends WorkspaceState {
-  // Initialization
+  // Initialization & Multi-Tenant Session Isolation
   initialize: () => Promise<void>
+  initializeForUser: (user: WorkspaceOwnerUser) => Promise<void>
+  reloadFromScopedCache: () => void
+  clearUserSessionData: () => Promise<void>
 
   // Audit & Recovery
   appendAuditLog: (
@@ -287,27 +306,21 @@ const initialState: WorkspaceState = {
   theme: getInitialTheme(),
   language: getInitialLang(),
   sidebarCollapsed: false,
+  ownerUserId: null,
+  ownerName: null,
+  ownerRole: null,
   isInitialized: false,
   warnings: [],
 }
 
 function getCurrentSessionActor(): AuditActor {
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const raw = localStorage.getItem('curius_session')
-      if (raw) {
-        const user = JSON.parse(raw)
-        if (user && user.id) {
-          return {
-            userId: String(user.id),
-            userName: String(user.name || user.email || 'System'),
-            userRole: String(user.role || 'user'),
-          }
-        }
-      }
+  const st = useWorkspaceStore?.getState?.()
+  if (st?.ownerUserId) {
+    return {
+      userId: st.ownerUserId,
+      userName: st.ownerName || 'User',
+      userRole: st.ownerRole || 'user',
     }
-  } catch {
-    // Ignore parse error
   }
   return { userId: 'system', userName: 'System', userRole: 'system' }
 }
@@ -337,53 +350,18 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       initLanguage()
       setI18nLanguage(currentLang)
 
-      const saved =
-        typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null
       const savedSidebar =
         typeof localStorage !== 'undefined' ? localStorage.getItem('curius-sidebar') : null
       const savedTheme =
         typeof localStorage !== 'undefined' ? localStorage.getItem('curius-theme') : null
 
-      const nextState: Partial<WorkspaceState> = {
+      const nextTheme = savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : get().theme || 'dark'
+      set({
         language: currentLang,
-        theme: savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'dark',
-      }
-
-      if (saved) {
-        const parsed = JSON.parse(saved)
-        const rawVersion = typeof parsed?._version === 'number' ? parsed._version : 1
-        if (rawVersion < CURRENT_STORAGE_VERSION && typeof localStorage !== 'undefined') {
-          if (!localStorage.getItem(BACKUP_PRE_V3_KEY)) {
-            localStorage.setItem(BACKUP_PRE_V3_KEY, saved)
-          }
-        }
-
-        const { payload } = migrateWorkspacePayload(parsed)
-        nextState.globalTeams = payload.globalTeams
-        nextState.globalPlayers = payload.globalPlayers
-        nextState.globalParticipants = payload.globalParticipants
-        nextState.savedTemplates = payload.savedTemplates
-        nextState.auditLog = payload.auditLog
-        nextState.workspaces = payload.workspaces
-        if (payload.theme && !savedTheme) nextState.theme = payload.theme
-        if (savedLang) nextState.language = savedLang
-        else if (payload.language) nextState.language = payload.language
-      }
-
-      if (savedSidebar) {
-        nextState.sidebarCollapsed = savedSidebar === '1'
-      }
-
-      const savedActiveWorkspace =
-        typeof localStorage !== 'undefined'
-          ? localStorage.getItem('curius-active-workspace')
-          : null
-      if (savedActiveWorkspace) {
-        nextState.activeWorkspaceId = savedActiveWorkspace
-      }
-
-      set({ ...nextState, isInitialized: true } as WorkspaceState)
-      saveState()
+        theme: nextTheme,
+        sidebarCollapsed: savedSidebar === '1',
+        isInitialized: true,
+      })
 
       if (typeof document !== 'undefined') {
         document.documentElement.setAttribute('data-theme', get().theme)
@@ -392,6 +370,206 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       console.error('Init error:', error)
       set({ isInitialized: true })
     }
+  },
+
+  initializeForUser: async (user) => {
+    const uid = user.id
+    const currentLang = get().language
+    const currentTheme = get().theme
+
+    // Immediately clear any prior user's workspaces from memory before hydrating
+    set({
+      globalTeams: [],
+      globalPlayers: [],
+      globalParticipants: [],
+      savedTemplates: [],
+      auditLog: [],
+      workspaces: [],
+      activeWorkspaceId: null,
+      ownerUserId: uid,
+      ownerName: user.name,
+      ownerRole: user.role,
+      language: currentLang,
+      theme: currentTheme,
+    })
+
+    let localLoaded = false
+    let localHadMigratedData = false
+    let localHasPendingSync = false
+    if (typeof localStorage !== 'undefined') {
+      const userStorageKey = scopedKey(STORAGE_KEY, uid)
+      localHasPendingSync = localStorage.getItem(scopedKey(DIRTY_KEY, uid)) === '1'
+      let saved = localStorage.getItem(userStorageKey)
+
+      // One-time non-destructive migration ONLY for an admin upgrading from legacy localStorage
+      if (!saved && user.role === 'admin' && !localStorage.getItem(LEGACY_MIGRATED_FLAG)) {
+        const legacyRaw = localStorage.getItem(STORAGE_KEY)
+        if (legacyRaw) {
+          if (!localStorage.getItem(BACKUP_PRE_V3_KEY)) {
+            localStorage.setItem(BACKUP_PRE_V3_KEY, legacyRaw)
+          }
+          saved = legacyRaw
+          localStorage.setItem(userStorageKey, legacyRaw)
+          localStorage.setItem(scopedKey(DIRTY_KEY, uid), '1')
+          localStorage.setItem(LEGACY_MIGRATED_FLAG, '1')
+          localHadMigratedData = true
+          localHasPendingSync = true
+        }
+      }
+
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved)
+          const { payload } = migrateWorkspacePayload(parsed)
+          const ownedWorkspaces = payload.workspaces
+            .filter((ws) => !ws.tournament.ownerUserId || ws.tournament.ownerUserId === uid)
+            .map((ws) => ({
+              ...ws,
+              tournament: { ...ws.tournament, ownerUserId: uid },
+            }))
+          const savedActive = localStorage.getItem(scopedKey('curius-active-workspace', uid))
+          const validActive =
+            savedActive && ownedWorkspaces.some((ws) => ws.tournament.id === savedActive)
+              ? savedActive
+              : null
+
+          set({
+            globalTeams: payload.globalTeams,
+            globalPlayers: payload.globalPlayers,
+            globalParticipants: payload.globalParticipants,
+            savedTemplates: payload.savedTemplates,
+            auditLog: payload.auditLog,
+            workspaces: ownedWorkspaces,
+            activeWorkspaceId: validActive,
+            isInitialized: true,
+          })
+          localLoaded =
+            ownedWorkspaces.length > 0 ||
+            payload.globalParticipants.length > 0 ||
+            payload.globalTeams.length > 0 ||
+            payload.globalPlayers.length > 0 ||
+            payload.savedTemplates.length > 0
+        } catch (err) {
+          console.error('Local workspace parse error:', err)
+        }
+      }
+    }
+
+    // Hydrate from backend /api/workspace (Supabase / Postgres / Upstash / local JSON)
+    if (typeof fetch === 'function') {
+      try {
+        const res = await fetch('/api/workspace', {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        })
+        if (res.ok) {
+          const data = (await res.json()) as {
+            ok?: boolean
+            workspace?: Record<string, unknown>
+          }
+          if (data?.ok && data.workspace && typeof data.workspace === 'object') {
+            const { payload } = migrateWorkspacePayload(data.workspace)
+            const serverHasData =
+              payload.workspaces.length > 0 ||
+              payload.globalParticipants.length > 0 ||
+              payload.globalTeams.length > 0 ||
+              payload.globalPlayers.length > 0 ||
+              payload.savedTemplates.length > 0
+
+            // Never clobber un-acked local mutations made right before navigation/reload
+            if (localLoaded && (localHasPendingSync || localHadMigratedData)) {
+              await pushWorkspaceToServer()
+            } else if (serverHasData || !localLoaded) {
+              const ownedWorkspaces = payload.workspaces
+                .filter((ws) => !ws.tournament.ownerUserId || ws.tournament.ownerUserId === uid)
+                .map((ws) => ({
+                  ...ws,
+                  tournament: { ...ws.tournament, ownerUserId: uid },
+                }))
+              const savedActive =
+                typeof localStorage !== 'undefined'
+                  ? localStorage.getItem(scopedKey('curius-active-workspace', uid))
+                  : null
+              const validActive =
+                savedActive && ownedWorkspaces.some((ws) => ws.tournament.id === savedActive)
+                  ? savedActive
+                  : null
+
+              set({
+                globalTeams: payload.globalTeams,
+                globalPlayers: payload.globalPlayers,
+                globalParticipants: payload.globalParticipants,
+                savedTemplates: payload.savedTemplates,
+                auditLog: payload.auditLog,
+                workspaces: ownedWorkspaces,
+                activeWorkspaceId: validActive,
+                isInitialized: true,
+              })
+              persistLocalWorkspaceCacheOnly(true)
+            }
+          }
+        }
+      } catch {
+        // Offline / unit-test resilience: keep local scoped cache
+      }
+    }
+
+    set({ isInitialized: true })
+  },
+
+  reloadFromScopedCache: () => {
+    const uid = get().ownerUserId
+    if (!uid || typeof localStorage === 'undefined') return
+    try {
+      const saved = localStorage.getItem(scopedKey(STORAGE_KEY, uid))
+      if (!saved) return
+      const parsed = JSON.parse(saved)
+      const { payload } = migrateWorkspacePayload(parsed)
+      const ownedWorkspaces = payload.workspaces
+        .filter((ws) => !ws.tournament.ownerUserId || ws.tournament.ownerUserId === uid)
+        .map((ws) => ({
+          ...ws,
+          tournament: { ...ws.tournament, ownerUserId: uid },
+        }))
+      const savedActive = localStorage.getItem(scopedKey('curius-active-workspace', uid))
+      const validActive =
+        savedActive && ownedWorkspaces.some((ws) => ws.tournament.id === savedActive) ? savedActive : null
+      set({
+        globalTeams: payload.globalTeams,
+        globalPlayers: payload.globalPlayers,
+        globalParticipants: payload.globalParticipants,
+        savedTemplates: payload.savedTemplates,
+        auditLog: payload.auditLog,
+        workspaces: ownedWorkspaces,
+        activeWorkspaceId: validActive,
+      })
+    } catch {
+      // ignore malformed cache
+    }
+  },
+
+  clearUserSessionData: async () => {
+    if (serverSyncTimer) clearTimeout(serverSyncTimer)
+    if (publicSyncTimer) clearTimeout(publicSyncTimer)
+    lastSyncedRosterJsonByCode.clear()
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('curius-active-workspace')
+    }
+    set({
+      globalTeams: [],
+      globalPlayers: [],
+      globalParticipants: [],
+      savedTemplates: [],
+      auditLog: [],
+      workspaces: [],
+      activeWorkspaceId: null,
+      ownerUserId: null,
+      ownerName: null,
+      ownerRole: null,
+      warnings: [],
+      isInitialized: true,
+    })
   },
 
   // ===========================================================================
@@ -415,11 +593,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   createRecoverySnapshot: (label) => {
-    if (typeof localStorage === 'undefined') return
+    const uid = get().ownerUserId
+    if (!uid || typeof localStorage === 'undefined') return
     try {
-      const currentRaw = localStorage.getItem(STORAGE_KEY)
+      const currentRaw = localStorage.getItem(scopedKey(STORAGE_KEY, uid))
       if (!currentRaw) return
-      const existingRaw = localStorage.getItem(SNAPSHOTS_KEY)
+      const snapKey = scopedKey(SNAPSHOTS_KEY, uid)
+      const existingRaw = localStorage.getItem(snapKey)
       const list: RecoverySnapshot[] = existingRaw ? JSON.parse(existingRaw) : []
       const snapshot: RecoverySnapshot = {
         id: uuidv4(),
@@ -428,16 +608,17 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         payloadJson: currentRaw,
       }
       const next = [snapshot, ...list].slice(0, MAX_RECOVERY_SNAPSHOTS)
-      localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(next))
+      localStorage.setItem(snapKey, JSON.stringify(next))
     } catch (err) {
       console.warn('Could not store recovery snapshot:', err)
     }
   },
 
   getRecoverySnapshots: () => {
-    if (typeof localStorage === 'undefined') return []
+    const uid = get().ownerUserId
+    if (!uid || typeof localStorage === 'undefined') return []
     try {
-      const existingRaw = localStorage.getItem(SNAPSHOTS_KEY)
+      const existingRaw = localStorage.getItem(scopedKey(SNAPSHOTS_KEY, uid))
       return existingRaw ? (JSON.parse(existingRaw) as RecoverySnapshot[]) : []
     } catch {
       return []
@@ -486,13 +667,16 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       get().createRecoverySnapshot('Auto-backup before JSON import')
 
       const p = validation.payload
+      const uid = get().ownerUserId
       set({
         globalTeams: p.globalTeams,
         globalPlayers: p.globalPlayers,
         globalParticipants: p.globalParticipants,
         savedTemplates: p.savedTemplates,
         auditLog: p.auditLog,
-        workspaces: p.workspaces,
+        workspaces: uid
+          ? p.workspaces.map((ws) => ({ ...ws, tournament: { ...ws.tournament, ownerUserId: uid } }))
+          : p.workspaces,
         activeWorkspaceId: null,
       })
       saveState()
@@ -599,14 +783,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       globalParticipants: state.globalParticipants.map((pt) =>
         pt.id === id
           ? {
-              ...pt,
-              fullName: data.name ?? pt.fullName,
-              teamId: data.teamId ?? pt.teamId,
-              deskNumber: data.deskNumber ?? pt.deskNumber,
-              rating: data.rating ?? pt.rating,
-              gender: data.gender ?? pt.gender,
-              updatedAt: now,
-            }
+            ...pt,
+            fullName: data.name ?? pt.fullName,
+            teamId: data.teamId ?? pt.teamId,
+            deskNumber: data.deskNumber ?? pt.deskNumber,
+            rating: data.rating ?? pt.rating,
+            gender: data.gender ?? pt.gender,
+            updatedAt: now,
+          }
           : pt
       ),
     }))
@@ -654,19 +838,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       globalParticipants: [...state.globalParticipants, participant],
       workspaces: options?.tournamentId
         ? state.workspaces.map((ws) =>
-            ws.tournament.id === options.tournamentId
-              ? {
-                  ...ws,
-                  tournament: {
-                    ...ws.tournament,
-                    participantIds: Array.from(
-                      new Set([...(ws.tournament.participantIds || []), id])
-                    ),
-                    updatedAt: now,
-                  },
-                }
-              : ws
-          )
+          ws.tournament.id === options.tournamentId
+            ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                participantIds: Array.from(
+                  new Set([...(ws.tournament.participantIds || []), id])
+                ),
+                updatedAt: now,
+              },
+            }
+            : ws
+        )
         : state.workspaces,
     }))
     saveState()
@@ -722,19 +906,19 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       globalParticipants: [...state.globalParticipants, ...newParticipants],
       workspaces: options?.tournamentId
         ? state.workspaces.map((ws) =>
-            ws.tournament.id === options.tournamentId
-              ? {
-                  ...ws,
-                  tournament: {
-                    ...ws.tournament,
-                    participantIds: Array.from(
-                      new Set([...(ws.tournament.participantIds || []), ...addedIds])
-                    ),
-                    updatedAt: now,
-                  },
-                }
-              : ws
-          )
+          ws.tournament.id === options.tournamentId
+            ? {
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                participantIds: Array.from(
+                  new Set([...(ws.tournament.participantIds || []), ...addedIds])
+                ),
+                updatedAt: now,
+              },
+            }
+            : ws
+        )
         : state.workspaces,
     }))
     saveState()
@@ -767,13 +951,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       globalPlayers: state.globalPlayers.map((pl) =>
         pl.id === id
           ? {
-              ...pl,
-              name: updated.fullName,
-              rating: updated.rating,
-              gender: updated.gender,
-              teamId: updated.teamId ?? pl.teamId,
-              deskNumber: updated.deskNumber ?? pl.deskNumber,
-            }
+            ...pl,
+            name: updated.fullName,
+            rating: updated.rating,
+            gender: updated.gender,
+            teamId: updated.teamId ?? pl.teamId,
+            deskNumber: updated.deskNumber ?? pl.deskNumber,
+          }
           : pl
       ),
     }))
@@ -799,13 +983,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       globalParticipants: state.globalParticipants.map((p) =>
         p.id === id
           ? {
-              ...p,
-              registrationStatus: 'withdrawn',
-              withdrawnAt: now,
-              withdrawnRound: options?.roundNumber,
-              withdrawnReason: options?.reason,
-              updatedAt: now,
-            }
+            ...p,
+            registrationStatus: 'withdrawn',
+            withdrawnAt: now,
+            withdrawnRound: options?.roundNumber,
+            withdrawnReason: options?.reason,
+            updatedAt: now,
+          }
           : p
       ),
     }))
@@ -832,13 +1016,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       globalParticipants: state.globalParticipants.map((p) =>
         p.id === id
           ? {
-              ...p,
-              registrationStatus: 'registered',
-              withdrawnAt: undefined,
-              withdrawnRound: undefined,
-              withdrawnReason: undefined,
-              updatedAt: now,
-            }
+            ...p,
+            registrationStatus: 'registered',
+            withdrawnAt: undefined,
+            withdrawnRound: undefined,
+            withdrawnReason: undefined,
+            updatedAt: now,
+          }
           : p
       ),
     }))
@@ -890,11 +1074,11 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       globalParticipants: state.globalParticipants.map((p) =>
         p.id === id
           ? {
-              ...p,
-              checkedIn,
-              checkedInAt: checkedIn ? now : undefined,
-              updatedAt: now,
-            }
+            ...p,
+            checkedIn,
+            checkedInAt: checkedIn ? now : undefined,
+            updatedAt: now,
+          }
           : p
       ),
     }))
@@ -917,11 +1101,11 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       globalParticipants: state.globalParticipants.map((p) =>
         idSet.has(p.id)
           ? {
-              ...p,
-              checkedIn,
-              checkedInAt: checkedIn ? now : undefined,
-              updatedAt: now,
-            }
+            ...p,
+            checkedIn,
+            checkedInAt: checkedIn ? now : undefined,
+            updatedAt: now,
+          }
           : p
       ),
     }))
@@ -944,11 +1128,11 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       globalParticipants: state.globalParticipants.map((p) =>
         p.id === id
           ? {
-              ...p,
-              eligibilityStatus: status,
-              eligibilityNote: note,
-              updatedAt: now,
-            }
+            ...p,
+            eligibilityStatus: status,
+            eligibilityNote: note,
+            updatedAt: now,
+          }
           : p
       ),
     }))
@@ -972,13 +1156,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === tournamentId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                participantIds: Array.from(new Set(participantIds)),
-                updatedAt: now,
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              participantIds: Array.from(new Set(participantIds)),
+              updatedAt: now,
+            },
+          }
           : ws
       ),
     }))
@@ -1013,13 +1197,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === tournamentId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                participantIds: remaining,
-                updatedAt: now,
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              participantIds: remaining,
+              updatedAt: now,
+            },
+          }
           : ws
       ),
     }))
@@ -1050,20 +1234,20 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       const hasPlayer = state.globalPlayers.some((pl) => pl.id === participantId)
       const nextPlayers = hasPlayer
         ? state.globalPlayers.map((pl) =>
-            pl.id === participantId ? { ...pl, teamId, deskNumber, name: existingPt.fullName } : pl
-          )
+          pl.id === participantId ? { ...pl, teamId, deskNumber, name: existingPt.fullName } : pl
+        )
         : [
-            ...state.globalPlayers,
-            {
-              id: existingPt.id,
-              teamId,
-              name: existingPt.fullName,
-              deskNumber,
-              rating: existingPt.rating,
-              gender: existingPt.gender,
-              createdAt: existingPt.createdAt || now,
-            },
-          ]
+          ...state.globalPlayers,
+          {
+            id: existingPt.id,
+            teamId,
+            name: existingPt.fullName,
+            deskNumber,
+            rating: existingPt.rating,
+            gender: existingPt.gender,
+            createdAt: existingPt.createdAt || now,
+          },
+        ]
       return {
         globalParticipants: state.globalParticipants.map((pt) =>
           pt.id === participantId ? { ...pt, teamId, deskNumber, updatedAt: now } : pt
@@ -1083,13 +1267,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === tournamentId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                teamIds: merged,
-                updatedAt: now,
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              teamIds: merged,
+              updatedAt: now,
+            },
+          }
           : ws
       ),
     }))
@@ -1115,13 +1299,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === tournamentId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                teamIds: remaining,
-                updatedAt: now,
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              teamIds: remaining,
+              updatedAt: now,
+            },
+          }
           : ws
       ),
     }))
@@ -1190,8 +1374,10 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         : undefined
     const customConfig = format === 'custom' ? data.customConfig : undefined
 
+    const ownerUserId = get().ownerUserId || undefined
     const tournament: Tournament = {
       id: uuidv4(),
+      ownerUserId,
       name: data.name,
       description: data.description,
       venue: data.venue,
@@ -1202,7 +1388,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       brandingTemplate:
         data.brandingTemplate ||
         (data.regulations?.presetId === 'presidents_cup_2026' ||
-        (data.organization || '').toLowerCase().includes('narxoz')
+          (data.organization || '').toLowerCase().includes('narxoz')
           ? 'narxoz'
           : 'curius'),
       format,
@@ -1236,8 +1422,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       activeWorkspaceId: tournament.id,
     }))
     saveState()
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('curius-active-workspace', tournament.id)
+    if (typeof localStorage !== 'undefined' && ownerUserId) {
+      localStorage.setItem(scopedKey('curius-active-workspace', ownerUserId), tournament.id)
     }
 
     get().appendAuditLog(
@@ -1255,21 +1441,24 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   },
 
   enterWorkspace: (tournamentId) => {
+    const uid = get().ownerUserId
     set({ activeWorkspaceId: tournamentId })
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('curius-active-workspace', tournamentId)
+    if (typeof localStorage !== 'undefined' && uid) {
+      localStorage.setItem(scopedKey('curius-active-workspace', uid), tournamentId)
     }
     schedulePublicDatabaseSync()
   },
 
   exitWorkspace: () => {
+    const uid = get().ownerUserId
     set({ activeWorkspaceId: null })
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem('curius-active-workspace')
+    if (typeof localStorage !== 'undefined' && uid) {
+      localStorage.removeItem(scopedKey('curius-active-workspace', uid))
     }
   },
 
   closeWorkspace: (tournamentId, actor) => {
+    const uid = get().ownerUserId
     const existing = get().workspaces.find((ws) => ws.tournament.id === tournamentId)
     if (existing) {
       get().createRecoverySnapshot(`Before deleting "${existing.tournament.name}"`)
@@ -1279,8 +1468,8 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.filter((ws) => ws.tournament.id !== tournamentId),
       activeWorkspaceId: wasActive ? null : state.activeWorkspaceId,
     }))
-    if (wasActive && typeof localStorage !== 'undefined') {
-      localStorage.removeItem('curius-active-workspace')
+    if (wasActive && typeof localStorage !== 'undefined' && uid) {
+      localStorage.removeItem(scopedKey('curius-active-workspace', uid))
     }
     saveState()
     if (existing) {
@@ -1312,13 +1501,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === tournamentId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                ...data,
-                updatedAt: new Date().toISOString(),
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              ...data,
+              updatedAt: new Date().toISOString(),
+            },
+          }
           : ws
       ),
     }))
@@ -1376,15 +1565,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         workspaces: state.workspaces.map((ws) =>
           ws.tournament.id === activeWorkspaceId
             ? {
-                ...ws,
-                tournament: {
-                  ...ws.tournament,
-                  rounds: knockoutRounds,
-                  bracketData,
-                  currentRoundIndex: 0,
-                  status: 'running',
-                },
-              }
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds: knockoutRounds,
+                bracketData,
+                currentRoundIndex: 0,
+                status: 'running',
+              },
+            }
             : ws
         ),
       }))
@@ -1404,14 +1593,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         workspaces: state.workspaces.map((ws) =>
           ws.tournament.id === activeWorkspaceId
             ? {
-                ...ws,
-                tournament: {
-                  ...ws.tournament,
-                  rounds: customRounds,
-                  currentRoundIndex: 0,
-                  status: 'running',
-                },
-              }
+              ...ws,
+              tournament: {
+                ...ws.tournament,
+                rounds: customRounds,
+                currentRoundIndex: 0,
+                status: 'running',
+              },
+            }
             : ws
         ),
       }))
@@ -1426,14 +1615,14 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                rounds,
-                currentRoundIndex: 0,
-                status: 'running',
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              rounds,
+              currentRoundIndex: 0,
+              status: 'running',
+            },
+          }
           : ws
       ),
     }))
@@ -1471,15 +1660,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                rounds: [...ws.tournament.rounds, round],
-                currentRoundIndex: ws.tournament.rounds.length,
-                liveRoundIndex: ws.tournament.rounds.length,
-                status: 'running',
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              rounds: [...ws.tournament.rounds, round],
+              currentRoundIndex: ws.tournament.rounds.length,
+              liveRoundIndex: ws.tournament.rounds.length,
+              status: 'running',
+            },
+          }
           : ws
       ),
     }))
@@ -1521,16 +1710,16 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                rounds: [...ws.tournament.rounds, round],
-                currentRoundIndex: ws.tournament.rounds.length,
-                liveRoundIndex: ws.tournament.rounds.length,
-                status: 'running',
-                updatedAt: new Date().toISOString(),
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              rounds: [...ws.tournament.rounds, round],
+              currentRoundIndex: ws.tournament.rounds.length,
+              liveRoundIndex: ws.tournament.rounds.length,
+              status: 'running',
+              updatedAt: new Date().toISOString(),
+            },
+          }
           : ws
       ),
     }))
@@ -1588,15 +1777,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                rounds,
-                currentRoundIndex: 0,
-                status: 'running',
-                updatedAt: new Date().toISOString(),
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              rounds,
+              currentRoundIndex: 0,
+              status: 'running',
+              updatedAt: new Date().toISOString(),
+            },
+          }
           : ws
       ),
     }))
@@ -1622,23 +1811,23 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                rounds: ws.tournament.rounds.map((r) => {
-                  if (r.id !== roundId) return r
-                  return {
-                    ...r,
-                    status,
-                    publishedAt: status === 'published' ? now : r.publishedAt,
-                    startTime: status === 'in_progress' && !r.startTime ? now : r.startTime,
-                    completedAt: status === 'completed' ? now : r.completedAt,
-                    isLocked: status === 'completed' ? true : status === 'in_progress' ? false : r.isLocked,
-                  }
-                }),
-                updatedAt: now,
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              rounds: ws.tournament.rounds.map((r) => {
+                if (r.id !== roundId) return r
+                return {
+                  ...r,
+                  status,
+                  publishedAt: status === 'published' ? now : r.publishedAt,
+                  startTime: status === 'in_progress' && !r.startTime ? now : r.startTime,
+                  completedAt: status === 'completed' ? now : r.completedAt,
+                  isLocked: status === 'completed' ? true : status === 'in_progress' ? false : r.isLocked,
+                }
+              }),
+              updatedAt: now,
+            },
+          }
           : ws
       ),
     }))
@@ -1675,15 +1864,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((w) =>
         w.tournament.id === activeWorkspaceId
           ? {
-              ...w,
-              tournament: {
-                ...w.tournament,
-                rounds: w.tournament.rounds.filter((r) => r.id !== roundId),
-                currentRoundIndex: Math.max(0, w.tournament.rounds.length - 2),
-                liveRoundIndex: Math.max(0, w.tournament.rounds.length - 2),
-                updatedAt: new Date().toISOString(),
-              },
-            }
+            ...w,
+            tournament: {
+              ...w.tournament,
+              rounds: w.tournament.rounds.filter((r) => r.id !== roundId),
+              currentRoundIndex: Math.max(0, w.tournament.rounds.length - 2),
+              liveRoundIndex: Math.max(0, w.tournament.rounds.length - 2),
+              updatedAt: new Date().toISOString(),
+            },
+          }
           : w
       ),
     }))
@@ -1713,15 +1902,15 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((w) =>
         w.tournament.id === activeWorkspaceId
           ? {
-              ...w,
-              tournament: {
-                ...w.tournament,
-                rounds: w.tournament.rounds.slice(0, -1),
-                currentRoundIndex: Math.max(0, w.tournament.rounds.length - 2),
-                liveRoundIndex: Math.max(0, w.tournament.rounds.length - 2),
-                updatedAt: new Date().toISOString(),
-              },
-            }
+            ...w,
+            tournament: {
+              ...w.tournament,
+              rounds: w.tournament.rounds.slice(0, -1),
+              currentRoundIndex: Math.max(0, w.tournament.rounds.length - 2),
+              liveRoundIndex: Math.max(0, w.tournament.rounds.length - 2),
+              updatedAt: new Date().toISOString(),
+            },
+          }
           : w
       ),
     }))
@@ -1750,42 +1939,42 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                rounds: ws.tournament.rounds.map((r) => {
-                  if (r.id !== roundId) return r
-                  const nextMatches = r.matches.map((m, idx) => {
-                    if (idx !== matchIndex) return m
-                    prevPairing = { white: m.homeTeamId, black: m.awayTeamId }
-                    const isBye = blackParticipantId === null
-                    return {
-                      ...m,
-                      homeTeamId: whiteParticipantId,
-                      awayTeamId: blackParticipantId,
-                      arbiterNote: reason,
-                      games: [
-                        {
-                          id: m.games[0]?.id || uuidv4(),
-                          matchId: m.id,
-                          deskNumber: m.boardNumber || idx + 1,
-                          whitePlayerId: whiteParticipantId,
-                          blackPlayerId: blackParticipantId || 'BYE',
-                          result: isBye ? ('BYE' as const) : null,
-                          arbiterNote: reason,
-                        },
-                      ],
-                    }
-                  })
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              rounds: ws.tournament.rounds.map((r) => {
+                if (r.id !== roundId) return r
+                const nextMatches = r.matches.map((m, idx) => {
+                  if (idx !== matchIndex) return m
+                  prevPairing = { white: m.homeTeamId, black: m.awayTeamId }
+                  const isBye = blackParticipantId === null
                   return {
-                    ...r,
-                    matches: nextMatches,
-                    manualOverridesCount: (r.manualOverridesCount || 0) + 1,
+                    ...m,
+                    homeTeamId: whiteParticipantId,
+                    awayTeamId: blackParticipantId,
+                    arbiterNote: reason,
+                    games: [
+                      {
+                        id: m.games[0]?.id || uuidv4(),
+                        matchId: m.id,
+                        deskNumber: m.boardNumber || idx + 1,
+                        whitePlayerId: whiteParticipantId,
+                        blackPlayerId: blackParticipantId || 'BYE',
+                        result: isBye ? ('BYE' as const) : null,
+                        arbiterNote: reason,
+                      },
+                    ],
                   }
-                }),
-                updatedAt: now,
-              },
-            }
+                })
+                return {
+                  ...r,
+                  matches: nextMatches,
+                  manualOverridesCount: (r.manualOverridesCount || 0) + 1,
+                }
+              }),
+              updatedAt: now,
+            },
+          }
           : ws
       ),
     }))
@@ -1813,16 +2002,16 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                rounds: [...ws.tournament.rounds, round],
-                currentRoundIndex: ws.tournament.rounds.length,
-                liveRoundIndex: ws.tournament.rounds.length,
-                status: 'running',
-                updatedAt: now,
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              rounds: [...ws.tournament.rounds, round],
+              currentRoundIndex: ws.tournament.rounds.length,
+              liveRoundIndex: ws.tournament.rounds.length,
+              status: 'running',
+              updatedAt: now,
+            },
+          }
           : ws
       ),
     }))
@@ -1967,42 +2156,42 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                rounds: ws.tournament.rounds.map((round) => ({
-                  ...round,
-                  matches: round.matches.map((match) => ({
-                    ...match,
-                    games: match.games.map((game) => {
-                      if (game.id !== gameId) return game
-                      previousResult = game.result
-                      const history = [...(game.correctionHistory || [])]
-                      if (game.result !== null && game.result !== result) {
-                        history.push({
-                          id: uuidv4(),
-                          previousResult: game.result,
-                          newResult: result,
-                          changedBy: actor.userName,
-                          changedAt: now,
-                          reason: options?.reason,
-                        })
-                      }
-                      return {
-                        ...game,
-                        result,
-                        enteredBy: actor.userName,
-                        enteredAt: now,
-                        verified: options?.verified ?? game.verified ?? false,
-                        arbiterNote: options?.note ?? game.arbiterNote,
-                        correctionHistory: history,
-                      }
-                    }),
-                  })),
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              rounds: ws.tournament.rounds.map((round) => ({
+                ...round,
+                matches: round.matches.map((match) => ({
+                  ...match,
+                  games: match.games.map((game) => {
+                    if (game.id !== gameId) return game
+                    previousResult = game.result
+                    const history = [...(game.correctionHistory || [])]
+                    if (game.result !== null && game.result !== result) {
+                      history.push({
+                        id: uuidv4(),
+                        previousResult: game.result,
+                        newResult: result,
+                        changedBy: actor.userName,
+                        changedAt: now,
+                        reason: options?.reason,
+                      })
+                    }
+                    return {
+                      ...game,
+                      result,
+                      enteredBy: actor.userName,
+                      enteredAt: now,
+                      verified: options?.verified ?? game.verified ?? false,
+                      arbiterNote: options?.note ?? game.arbiterNote,
+                      correctionHistory: history,
+                    }
+                  }),
                 })),
-                updatedAt: now,
-              },
-            }
+              })),
+              updatedAt: now,
+            },
+          }
           : ws
       ),
     }))
@@ -2080,13 +2269,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
                 workspaces: state.workspaces.map((ws) =>
                   ws.tournament.id === activeWorkspaceId
                     ? {
-                        ...ws,
-                        tournament: {
-                          ...ws.tournament,
-                          rounds: advResult.rounds,
-                          bracketData: advResult.bracketData,
-                        },
-                      }
+                      ...ws,
+                      tournament: {
+                        ...ws.tournament,
+                        rounds: advResult.rounds,
+                        bracketData: advResult.bracketData,
+                      },
+                    }
                     : ws
                 ),
               }))
@@ -2109,27 +2298,27 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                rounds: ws.tournament.rounds.map((r) => ({
-                  ...r,
-                  matches: r.matches.map((m) => ({
-                    ...m,
-                    games: m.games.map((g) =>
-                      g.id === gameId
-                        ? {
-                            ...g,
-                            verified,
-                            verifiedBy: verified ? resolvedActor.userName : undefined,
-                            verifiedAt: verified ? now : undefined,
-                          }
-                        : g
-                    ),
-                  })),
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              rounds: ws.tournament.rounds.map((r) => ({
+                ...r,
+                matches: r.matches.map((m) => ({
+                  ...m,
+                  games: m.games.map((g) =>
+                    g.id === gameId
+                      ? {
+                        ...g,
+                        verified,
+                        verifiedBy: verified ? resolvedActor.userName : undefined,
+                        verifiedAt: verified ? now : undefined,
+                      }
+                      : g
+                  ),
                 })),
-              },
-            }
+              })),
+            },
+          }
           : ws
       ),
     }))
@@ -2156,31 +2345,31 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                rounds: ws.tournament.rounds.map((r) =>
-                  r.id === roundId
-                    ? {
-                        ...r,
-                        matches: r.matches.map((m) => ({
-                          ...m,
-                          games: m.games.map((g) =>
-                            isResolvedResult(g.result)
-                              ? {
-                                  ...g,
-                                  verified: true,
-                                  verifiedBy: resolvedActor.userName,
-                                  verifiedAt: now,
-                                }
-                              : g
-                          ),
-                        })),
-                      }
-                    : r
-                ),
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              rounds: ws.tournament.rounds.map((r) =>
+                r.id === roundId
+                  ? {
+                    ...r,
+                    matches: r.matches.map((m) => ({
+                      ...m,
+                      games: m.games.map((g) =>
+                        isResolvedResult(g.result)
+                          ? {
+                            ...g,
+                            verified: true,
+                            verifiedBy: resolvedActor.userName,
+                            verifiedAt: now,
+                          }
+                          : g
+                      ),
+                    })),
+                  }
+                  : r
+              ),
+            },
+          }
           : ws
       ),
     }))
@@ -2205,16 +2394,16 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                rounds: ws.tournament.rounds.map((r) =>
-                  r.id === roundId
-                    ? { ...r, isLocked: true, status: 'completed', completedAt: now }
-                    : r
-                ),
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              rounds: ws.tournament.rounds.map((r) =>
+                r.id === roundId
+                  ? { ...r, isLocked: true, status: 'completed', completedAt: now }
+                  : r
+              ),
+            },
+          }
           : ws
       ),
     }))
@@ -2238,16 +2427,16 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === activeWorkspaceId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                rounds: ws.tournament.rounds.map((r) =>
-                  r.id === roundId
-                    ? { ...r, isLocked: false, status: 'in_progress' }
-                    : r
-                ),
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              rounds: ws.tournament.rounds.map((r) =>
+                r.id === roundId
+                  ? { ...r, isLocked: false, status: 'in_progress' }
+                  : r
+              ),
+            },
+          }
           : ws
       ),
     }))
@@ -2291,13 +2480,13 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
       workspaces: state.workspaces.map((ws) =>
         ws.tournament.id === tournamentId
           ? {
-              ...ws,
-              tournament: {
-                ...ws.tournament,
-                status,
-                updatedAt: new Date().toISOString(),
-              },
-            }
+            ...ws,
+            tournament: {
+              ...ws.tournament,
+              status,
+              updatedAt: new Date().toISOString(),
+            },
+          }
           : ws
       ),
     }))
@@ -2412,11 +2601,116 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
 }))
 
 // ============================================================================
-// PERSISTENCE — localStorage + Shared Public Database Sync
+// PERSISTENCE — User-Isolated localStorage + Server Workspace + Public QR Sync
 // ============================================================================
 
 let publicSyncTimer: ReturnType<typeof setTimeout> | null = null
+let serverSyncTimer: ReturnType<typeof setTimeout> | null = null
 const lastSyncedRosterJsonByCode = new Map<string, string>()
+
+function buildPersistableWorkspacePayload() {
+  const state = useWorkspaceStore.getState()
+  const uid = state.ownerUserId
+  return {
+    _version: CURRENT_STORAGE_VERSION,
+    globalTeams: state.globalTeams,
+    globalPlayers: state.globalPlayers,
+    globalParticipants: state.globalParticipants,
+    savedTemplates: state.savedTemplates,
+    auditLog: state.auditLog,
+    workspaces: uid
+      ? state.workspaces
+        .filter((ws) => !ws.tournament.ownerUserId || ws.tournament.ownerUserId === uid)
+        .map((ws) => ({
+          ...ws,
+          tournament: { ...ws.tournament, ownerUserId: uid },
+        }))
+      : state.workspaces,
+    theme: state.theme,
+    language: state.language,
+  }
+}
+
+function persistLocalWorkspaceCacheOnly(cleanFromServer = false): void {
+  if (typeof localStorage === 'undefined') return
+  const uid = useWorkspaceStore.getState().ownerUserId
+  if (!uid) return
+  try {
+    const jsonData = JSON.stringify(buildPersistableWorkspacePayload(), null, 2)
+    localStorage.setItem(scopedKey(STORAGE_KEY, uid), jsonData)
+    if (cleanFromServer) {
+      localStorage.removeItem(scopedKey(DIRTY_KEY, uid))
+    } else {
+      localStorage.setItem(scopedKey(DIRTY_KEY, uid), '1')
+    }
+  } catch (error) {
+    console.error('Save error:', error)
+  }
+}
+
+async function pushWorkspaceToServer(): Promise<void> {
+  if (typeof fetch !== 'function') return
+  const state = useWorkspaceStore.getState()
+  const uid = state.ownerUserId
+  if (!uid) return
+  const wsKey = scopedKey(STORAGE_KEY, uid)
+  const dirtyKey = scopedKey(DIRTY_KEY, uid)
+  const snapshotBefore = typeof localStorage !== 'undefined' ? localStorage.getItem(wsKey) : null
+  try {
+    const res = await fetch('/api/workspace', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspace: buildPersistableWorkspacePayload() }),
+    })
+    if (res.ok && typeof localStorage !== 'undefined') {
+      const snapshotAfter = localStorage.getItem(wsKey)
+      if (!snapshotBefore || snapshotAfter === snapshotBefore) {
+        localStorage.removeItem(dirtyKey)
+      }
+      return
+    }
+    if (res.status === 401 || res.status === 403) {
+      // Account disabled or session expired — immediately clear private state
+      await state.clearUserSessionData()
+      if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
+        window.location.assign('/login')
+      }
+    }
+  } catch {
+    // Ignore transient offline error; local scoped cache stays intact with dirty flag set
+  }
+}
+
+let flushListenerRegistered = false
+function ensureUnloadFlushListener() {
+  if (flushListenerRegistered || typeof window === 'undefined') return
+  flushListenerRegistered = true
+  window.addEventListener('pagehide', () => {
+    const uid = useWorkspaceStore.getState().ownerUserId
+    if (!uid) return
+    const isDirty = typeof localStorage !== 'undefined' && localStorage.getItem(scopedKey(DIRTY_KEY, uid)) === '1'
+    if (serverSyncTimer || isDirty) {
+      if (serverSyncTimer) {
+        clearTimeout(serverSyncTimer)
+        serverSyncTimer = null
+      }
+      void pushWorkspaceToServer()
+    }
+  })
+}
+
+function scheduleServerWorkspaceSave() {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return
+  if (!useWorkspaceStore.getState().ownerUserId) return
+  ensureUnloadFlushListener()
+  if (serverSyncTimer) clearTimeout(serverSyncTimer)
+  serverSyncTimer = setTimeout(() => {
+    serverSyncTimer = null
+    void pushWorkspaceToServer()
+  }, 80)
+}
 
 async function syncWorkspacesToPublicDb(force = false): Promise<{
   synced: number
@@ -2469,6 +2763,7 @@ async function syncWorkspacesToPublicDb(force = false): Promise<{
 
 function schedulePublicDatabaseSync() {
   if (typeof window === 'undefined' || typeof fetch !== 'function') return
+  if (!useWorkspaceStore.getState().ownerUserId) return
   if (publicSyncTimer) clearTimeout(publicSyncTimer)
   publicSyncTimer = setTimeout(() => {
     void syncWorkspacesToPublicDb(false)
@@ -2476,7 +2771,6 @@ function schedulePublicDatabaseSync() {
 }
 
 export function saveState() {
-  if (typeof localStorage === 'undefined') return
   const current = useWorkspaceStore.getState()
   const coded = ensureWorkspacePublicCodes({
     workspaces: current.workspaces,
@@ -2485,34 +2779,28 @@ export function saveState() {
     globalTeams: current.globalTeams,
   })
 
-  if (coded.changed) {
+  const uid = current.ownerUserId
+  const stampedWorkspaces = uid
+    ? coded.workspaces.map((ws) => ({
+      ...ws,
+      tournament: { ...ws.tournament, ownerUserId: uid },
+    }))
+    : coded.workspaces
+
+  const needsOwnerStamp = Boolean(
+    uid && coded.workspaces.some((ws) => ws.tournament.ownerUserId !== uid)
+  )
+
+  if (coded.changed || needsOwnerStamp) {
     useWorkspaceStore.setState({
-      workspaces: coded.workspaces,
+      workspaces: stampedWorkspaces,
       globalParticipants: coded.globalParticipants,
       globalPlayers: coded.globalPlayers,
       globalTeams: coded.globalTeams,
     })
   }
 
-  const state = useWorkspaceStore.getState()
-  const toSave = {
-    _version: CURRENT_STORAGE_VERSION,
-    globalTeams: state.globalTeams,
-    globalPlayers: state.globalPlayers,
-    globalParticipants: state.globalParticipants,
-    savedTemplates: state.savedTemplates,
-    auditLog: state.auditLog,
-    workspaces: state.workspaces,
-    theme: state.theme,
-    language: state.language,
-  }
-
-  try {
-    const jsonData = JSON.stringify(toSave, null, 2)
-    localStorage.setItem(STORAGE_KEY, jsonData)
-  } catch (error) {
-    console.error('Save error:', error)
-  }
-
+  persistLocalWorkspaceCacheOnly()
+  scheduleServerWorkspaceSave()
   schedulePublicDatabaseSync()
 }

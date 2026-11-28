@@ -290,6 +290,7 @@ export type ParticipantInput = Omit<Participant, 'id' | 'createdAt' | 'updatedAt
 
 export interface Tournament {
   id: string
+  ownerUserId?: string // Owning user ID (strict tenant isolation)
   publicCode?: string // Short non-sequential public identifier (e.g., ABC123)
   name: string
   description?: string

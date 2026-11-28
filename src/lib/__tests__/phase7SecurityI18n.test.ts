@@ -46,6 +46,7 @@ describe('Phase 7 — Salted PBKDF2 Authentication & RBAC', () => {
 
     const user: User = {
       id: 'u1',
+      username: 'arbiter_narxoz',
       name: 'Tournament Arbiter',
       email: 'arbiter@narxoz.kz',
       ...first,
@@ -67,6 +68,7 @@ describe('Phase 7 — Salted PBKDF2 Authentication & RBAC', () => {
     const legacyHash = await sha256('curius2024')
     const legacyUser: User = {
       id: 'legacy-1',
+      username: 'legacy_admin',
       name: 'Legacy Admin',
       email: 'legacy@curius.lol',
       passwordHash: legacyHash,

@@ -28,7 +28,7 @@ export default function LiveHallWindow({ initialMode = 'standings' }: { initialM
   const [searchParams] = useSearchParams()
   const urlTournamentId = searchParams.get('tournamentId')
 
-  const initialize = useWorkspaceStore((s) => s.initialize)
+  const reloadFromScopedCache = useWorkspaceStore((s) => s.reloadFromScopedCache)
   const workspaces = useWorkspaceStore((s) => s.workspaces)
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId)
   const globalParticipants = useWorkspaceStore((s) => s.globalParticipants)
@@ -50,30 +50,30 @@ export default function LiveHallWindow({ initialMode = 'standings' }: { initialM
   }, [initialMode])
 
   useEffect(() => {
-    initialize()
+    reloadFromScopedCache()
     const onStorage = (e: StorageEvent) => {
       if (
-        e.key === 'curius-workspace-state' ||
-        e.key === 'curius-active-workspace' ||
+        (e.key && e.key.startsWith('curius-workspace-state')) ||
+        (e.key && e.key.startsWith('curius-active-workspace')) ||
         e.key === 'curius-theme' ||
         e.key === 'curius-language'
       ) {
-        initialize()
+        reloadFromScopedCache()
         setLastUpdated(new Date())
       }
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
-  }, [initialize])
+  }, [reloadFromScopedCache])
 
   useEffect(() => {
     if (refreshSec <= 0) return
     const timer = setInterval(() => {
-      initialize()
+      reloadFromScopedCache()
       setLastUpdated(new Date())
     }, refreshSec * 1000)
     return () => clearInterval(timer)
-  }, [initialize, refreshSec])
+  }, [reloadFromScopedCache, refreshSec])
 
   const activeTournament = useMemo(
     () => resolveLiveTournament(workspaces, activeWorkspaceId, urlTournamentId),
@@ -142,64 +142,81 @@ export default function LiveHallWindow({ initialMode = 'standings' }: { initialM
 
   return (
     <div
-      style={{
-        minHeight: '100vh',
-        backgroundColor: 'var(--bg-page)',
-        color: 'var(--text-primary)',
-        display: 'flex',
-        flexDirection: 'column',
-        padding: '18px 26px',
-      }}
+      className="live-hall-shell"
       data-testid={`live-window-${mode}`}
     >
-      {/* Full-Width Projector Header (Narxoz / Curius Branding + Info + Date + Round + Language + Theme) */}
+      {/* Full-Width Responsive Live Hall Header */}
       <header
         data-testid="live-window-header"
-        style={{
-          width: '100%',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          padding: '14px 18px',
-          borderRadius: '14px',
-          backgroundColor: 'var(--bg-surface)',
-          border: '1px solid var(--border-color)',
-          borderTop: `3px solid ${brand.accentHex}`,
-          gap: '16px',
-          flexWrap: 'wrap',
-        }}
+        className="live-hall-header"
+        style={{ borderTop: `3px solid ${brand.accentHex}` }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0 }}>
-          <img
-            src={brand.logoPath}
-            alt={brand.brandTitle}
+        <div className="live-hall-identity">
+          <div
+            className="live-hall-logo-box"
             style={{
-              width: '50px',
-              height: '50px',
-              objectFit: 'contain',
-              borderRadius: template === 'curius' ? '50%' : '8px',
-              flexShrink: 0,
+              borderRadius: template === 'curius' ? '50%' : '10px',
+              border: `1.5px solid ${brand.accentHex}44`,
             }}
-          />
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: '11px', fontWeight: 800, color: brand.accentHex, letterSpacing: '0.07em', textTransform: 'uppercase' }}>
-              {brand.brandTitle}
+          >
+            <img
+              src={brand.logoPath}
+              alt={brand.brandTitle}
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: template === 'curius' ? 'cover' : 'contain',
+              }}
+            />
+          </div>
+          <div className="live-hall-title-block">
+            <div className="live-hall-eyebrow-row">
+              <span className="live-hall-eyebrow" style={{ color: brand.accentHex }}>
+                {brand.brandTitle}
+              </span>
+              <span
+                className="live-hall-live-badge"
+                style={{
+                  backgroundColor: `${brand.accentHex}16`,
+                  color: brand.accentHex,
+                }}
+              >
+                <span
+                  style={{
+                    width: '6px',
+                    height: '6px',
+                    borderRadius: '50%',
+                    backgroundColor: brand.accentHex,
+                    animation: activeTournament.status === 'running' ? 'pulse 2s infinite' : 'none',
+                  }}
+                />
+                LIVE
+              </span>
             </div>
-            <h1 style={{ fontSize: 'clamp(19px, 1.8vw, 26px)', fontWeight: 800, margin: '2px 0 4px', color: 'var(--text-primary)', lineHeight: 1.15 }}>
+            <h1 className="live-hall-title" title={activeTournament.name}>
               {activeTournament.name}
             </h1>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '13px', color: 'var(--text-secondary)', flexWrap: 'wrap' }}>
-              <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
+            <div className="live-hall-meta-strip">
+              <span
+                className="live-hall-round-chip"
+                style={{
+                  backgroundColor: `${brand.accentHex}14`,
+                  color: brand.accentHex,
+                  borderColor: `${brand.accentHex}33`,
+                }}
+              >
                 {t.v3.liveHall.roundLabel} {roundData.roundNumber} {t.v3.liveHall.of} {roundData.totalConfiguredRounds}
               </span>
               {activeTournament.date && (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                  <Calendar size={13} /> {activeTournament.date}
+                <span className="live-hall-meta-item">
+                  <Calendar size={12} />
+                  <span>{activeTournament.date}</span>
                 </span>
               )}
               {activeTournament.venue && (
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                  <MapPin size={13} /> {activeTournament.venue}
+                <span className="live-hall-meta-item live-hall-meta-venue" title={activeTournament.venue}>
+                  <MapPin size={12} />
+                  <span>{activeTournament.venue}</span>
                 </span>
               )}
             </div>
@@ -207,96 +224,88 @@ export default function LiveHallWindow({ initialMode = 'standings' }: { initialM
         </div>
 
         {/* Mode Tabs (Standings & Current Round) + EN/KZ/RU + Auto-Sync + Theme + Fullscreen */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', backgroundColor: 'var(--bg-surface-secondary)', borderRadius: '10px', padding: '3px', border: '1px solid var(--border-color)' }}>
+        <div className="live-hall-controls">
+          <div className="live-hall-nav-tabs" role="tablist" aria-label="Live Hall Views">
             <button
               type="button"
+              role="tab"
+              aria-selected={mode === 'standings'}
               onClick={() => setMode('standings')}
-              className={`btn btn-sm ${mode === 'standings' ? 'btn-primary' : 'btn-ghost'}`}
-              style={mode === 'standings' ? { backgroundColor: brand.accentHex, borderColor: brand.accentHex } : undefined}
+              className={`live-hall-nav-btn ${mode === 'standings' ? 'active' : ''}`}
+              style={mode === 'standings' ? { backgroundColor: brand.accentHex, color: '#ffffff' } : undefined}
             >
-              <Trophy size={14} /> {t.v3.liveHall.standingsTitle}
+              <Trophy size={13} />
+              <span>{t.v3.liveHall.standingsTitle}</span>
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={mode === 'round'}
               onClick={() => setMode('round')}
-              className={`btn btn-sm ${mode === 'round' ? 'btn-primary' : 'btn-ghost'}`}
-              style={mode === 'round' ? { backgroundColor: brand.accentHex, borderColor: brand.accentHex } : undefined}
+              className={`live-hall-nav-btn ${mode === 'round' ? 'active' : ''}`}
+              style={mode === 'round' ? { backgroundColor: brand.accentHex, color: '#ffffff' } : undefined}
             >
-              <Layers size={14} /> {t.v3.liveHall.currentRoundTitle}
+              <Layers size={13} />
+              <span>{t.v3.liveHall.currentRoundTitle}</span>
             </button>
           </div>
 
-          <div
-            style={{
-              display: 'flex',
-              borderRadius: '9px',
-              border: '1px solid var(--border-color)',
-              overflow: 'hidden',
-              backgroundColor: 'var(--bg-surface-secondary)',
-            }}
-          >
-            {(['en', 'kz', 'ru'] as Language[]).map((langCode) => (
-              <button
-                key={langCode}
-                type="button"
-                onClick={() => setLanguage(langCode)}
-                data-testid={`live-lang-${langCode}`}
-                style={{
-                  padding: '6px 9px',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  border: 'none',
-                  cursor: 'pointer',
-                  backgroundColor: language === langCode ? brand.accentHex : 'transparent',
-                  color: language === langCode ? '#ffffff' : 'var(--text-secondary)',
-                }}
-              >
-                {langCode.toUpperCase()}
-              </button>
-            ))}
+          <div className="live-hall-utils">
+            <div className="lang-switcher-group">
+              {(['en', 'kz', 'ru'] as Language[]).map((langCode) => (
+                <button
+                  key={langCode}
+                  type="button"
+                  onClick={() => setLanguage(langCode)}
+                  data-testid={`live-lang-${langCode}`}
+                  className={`lang-switcher-btn ${language === langCode ? 'active' : ''}`}
+                  style={language === langCode ? { backgroundColor: brand.accentHex, color: '#ffffff' } : undefined}
+                >
+                  {langCode.toUpperCase()}
+                </button>
+              ))}
+            </div>
+
+            <select
+              className="form-select live-hall-refresh-select"
+              value={refreshSec}
+              onChange={(e) => setRefreshSec(Number(e.target.value))}
+              aria-label={t.v3.liveHall.syncEvery}
+            >
+              <option value={2}>2s</option>
+              <option value={5}>5s</option>
+              <option value={10}>10s</option>
+              <option value={0}>{t.v3.liveHall.manual}</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="btn btn-secondary btn-icon live-hall-icon-btn"
+              aria-label={t.v3.auth.switchTheme}
+              data-testid="live-theme-toggle"
+            >
+              {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="btn btn-secondary btn-icon live-hall-icon-btn"
+              aria-label={isFullscreen ? t.v3.liveHall.exitFullscreen : t.v3.liveHall.fullscreen}
+            >
+              {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            </button>
           </div>
-
-          <select
-            className="form-select"
-            value={refreshSec}
-            onChange={(e) => setRefreshSec(Number(e.target.value))}
-            aria-label={t.v3.liveHall.syncEvery}
-            style={{ width: 'auto', padding: '6px 10px', fontSize: '12px' }}
-          >
-            <option value={2}>2s</option>
-            <option value={5}>5s</option>
-            <option value={10}>10s</option>
-            <option value={0}>{t.v3.liveHall.manual}</option>
-          </select>
-
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="btn btn-secondary btn-icon btn-sm"
-            aria-label={t.v3.auth.switchTheme}
-            data-testid="live-theme-toggle"
-          >
-            {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            className="btn btn-secondary btn-icon btn-sm"
-            aria-label={isFullscreen ? t.v3.liveHall.exitFullscreen : t.v3.liveHall.fullscreen}
-          >
-            {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-          </button>
         </div>
       </header>
 
-      {/* Main Content: Side-by-Side 72% Left Table Area + 28% Right QR Code Panel */}
+      {/* Main Content: Side-by-Side 74% Left Table Area + 26% Right Compact QR Panel */}
       <main
         className="live-hall-split-grid"
         style={{
           flex: 1,
-          marginTop: '18px',
+          marginTop: '14px',
           fontVariantNumeric: 'tabular-nums',
         }}
       >
@@ -445,7 +454,9 @@ export default function LiveHallWindow({ initialMode = 'standings' }: { initialM
                     </h3>
                     {!standingsData.femalePrizesAwarded && standingsData.femalePrizeNotice ? (
                       <div className="text-sm" style={{ color: 'var(--warning)' }}>
-                        {standingsData.femalePrizeNotice}
+                        {standingsData.womenLeaders.length === 0 && standingsData.menLeaders.length === 0
+                          ? t.v3.standings.femalePrizesUnverified
+                          : standingsData.femalePrizeNotice}
                       </div>
                     ) : (
                       standingsData.womenLeaders.slice(0, 6).map((s) => (
@@ -573,7 +584,7 @@ export default function LiveHallWindow({ initialMode = 'standings' }: { initialM
           )}
         </section>
 
-        {/* RIGHT COLUMN (28% on desktop, moves below table on <= 960px screens): Compact QR Panel */}
+        {/* RIGHT COLUMN (26% on desktop, moves below table on <= 960px screens): Compact QR Panel */}
         <aside className="live-hall-qr-aside" data-testid="live-hall-qr-column">
           <PublicQrSharePanel
             tournament={activeTournament}
@@ -581,7 +592,7 @@ export default function LiveHallWindow({ initialMode = 'standings' }: { initialM
             teams={teams}
             players={players}
             accentHex={brand.accentHex}
-            qrSize={172}
+            qrSize={128}
             variant="sidebar"
           />
         </aside>
