@@ -822,6 +822,10 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     await expect(phonePage.getByTestId('buchholz-opponents-list')).toBeVisible()
     await expect(phonePage.getByTestId('buchholz-formula-box')).toBeVisible()
     await expect(phonePage.getByTestId('buchholz-standings-final')).toBeVisible()
+    await expect(phonePage.getByTestId('buchholz-pairing-decisions')).toBeVisible()
+    const pdBulletsCount = await phonePage.locator('[data-testid="buchholz-pairing-decisions-list"] li').count()
+    expect(pdBulletsCount).toBeGreaterThanOrEqual(2)
+    expect(pdBulletsCount).toBeLessThanOrEqual(4)
     await expect(phonePage.getByTestId('spectator-history-table')).toBeVisible()
 
     // Verify Buchholz card & page have zero horizontal overflow across 320px, 390px, and 430px viewports
@@ -867,6 +871,7 @@ test.describe('Curius v3.1 End-to-End Acceptance Suite', () => {
     // Language switch & viewport overflow verification on narrow mobile (320px, 390px, 430px) & desktop
     await phonePage.getByRole('button', { name: 'RU', exact: true }).click()
     await expect(phonePage.locator('body')).toContainText('Публичная статистика игроков')
+    await expect(phonePage.getByTestId('buchholz-pairing-decisions')).toContainText('Решения жеребьёвки и причины')
     await phonePage.getByRole('button', { name: 'KZ', exact: true }).click()
     await expect(phonePage.locator('body')).toContainText('Ойыншылар статистикасы порталы')
     await phonePage.getByRole('button', { name: 'EN', exact: true }).click()

@@ -1,8 +1,14 @@
 import { resolveBrandingTemplate } from './branding'
 import { calculateIndividualTournamentStandings } from './individualStandings'
+import {
+  computeIndividualSwissHistories,
+  getDefaultIndividualSwissConfig,
+  type IndividualSwissHistory,
+} from './individualSwiss'
 import { PRESIDENTS_CUP_TIEBREAK_ORDER } from './presets'
 import { deriveDeterministicPublicCode, normalizePublicCode } from './publicIds'
 import { calculateIndividualStandings, calculateSwissTeamStandings } from './standings'
+import { computeSwissScores, evaluateTeamMatchOutcome, getDefaultSwissConfig, type SwissScore } from './swiss'
 import { calculateTeamBuchholzDetails } from './swissTiebreaks'
 import type {
   BrandingTemplate,
@@ -106,6 +112,37 @@ export interface PublicBuchholzEqualPointPeer {
   finalBuchholzUsed: number
 }
 
+export interface PublicPairingDecisionSummary {
+  latestRound: {
+    roundNumber: number
+    opponentName: string | null
+    isBye: boolean
+    isUnplayed: boolean
+    isRematch: boolean
+    playerPreScore: number
+    opponentPreScore: number | null
+    sameScoreGroup: boolean
+    sameGroupAlreadyFacedCount: number
+    color: 'W' | 'B' | 'BYE'
+  } | null
+  totalPairedRounds: number
+  rematchCount: number
+  floatRounds: Array<{
+    roundNumber: number
+    playerPreScore: number
+    opponentPreScore: number
+    direction: 'down' | 'up'
+  }>
+  whiteCount: number
+  blackCount: number
+  maxConsecutiveSameColor: number
+  consecutiveColorRound: number | null
+  consecutiveColorSide: 'W' | 'B' | null
+  colorLimitViolations: number
+  byeRound: number | null
+  byeLimitViolations: number
+}
+
 export interface PublicBuchholzBreakdown {
   scope: 'individual' | 'team'
   subjectName: string
@@ -122,6 +159,7 @@ export interface PublicBuchholzBreakdown {
   droppedRoundNumber: number | null
   entries: PublicBuchholzOpponentEntry[]
   equalPointPeers: PublicBuchholzEqualPointPeer[]
+  pairingDecisions?: PublicPairingDecisionSummary
 }
 
 export interface PublicPlayerProfile {
@@ -372,6 +410,169 @@ function attachNeighborComparisons(players: PublicPlayerProfile[], criteria: Pub
   }
 }
 
+interface PreRoundEntitySnapshot {
+  points: number
+  opponents: ReadonlySet<string> | readonly string[]
+  lastColor: 'W' | 'B' | null
+  consecutiveSameColor: number
+  colorDiff: number
+  byeCount: number
+}
+
+interface PairingRoundObservation {
+  roundNumber: number
+  opponentId: string | null
+  opponentName: string | null
+  isBye: boolean
+  isUnplayed: boolean
+  isPending: boolean
+  assignedColor: 'W' | 'B' | 'BYE'
+  isOtbPlayed: boolean
+}
+
+function swissScoreToPreSnapshot(s: SwissScore): PreRoundEntitySnapshot {
+  return {
+    points: s.points,
+    opponents: s.opponents,
+    lastColor: s.lastColor === 'H' ? 'W' : s.lastColor === 'A' ? 'B' : null,
+    consecutiveSameColor: s.consecutiveSameColor,
+    colorDiff: s.colorDiff,
+    byeCount: s.byeCount,
+  }
+}
+
+function buildSwissPairingDecisionSummary(
+  subjectId: string,
+  activeEntityIds: ReadonlySet<string>,
+  observations: PairingRoundObservation[],
+  preMapsByRound: Map<number, Map<string, PreRoundEntitySnapshot>>,
+  entryRoundNumbers: ReadonlySet<number>,
+  maxConsecutive: number,
+  maxByesPerSubject: number
+): PublicPairingDecisionSummary | undefined {
+  const settledObs = observations
+    .filter((o) => !o.isPending && entryRoundNumbers.has(o.roundNumber))
+    .sort((a, b) => a.roundNumber - b.roundNumber)
+
+  if (settledObs.length === 0) return undefined
+
+  let rematchCount = 0
+  let whiteCount = 0
+  let blackCount = 0
+  let maxConsecutiveObserved = 0
+  let consecutiveColorRound: number | null = null
+  let consecutiveColorSide: 'W' | 'B' | null = null
+  let colorLimitViolations = 0
+  let byeRound: number | null = null
+  let byeLimitViolations = 0
+  const floatRounds: PublicPairingDecisionSummary['floatRounds'] = []
+  let latestRound: PublicPairingDecisionSummary['latestRound'] = null
+
+  for (const obs of settledObs) {
+    const preMap = preMapsByRound.get(obs.roundNumber)
+    const mePre = preMap?.get(subjectId)
+    const playerPreScore = mePre?.points ?? 0
+    const priorOppSet = mePre
+      ? mePre.opponents instanceof Set
+        ? mePre.opponents
+        : new Set(mePre.opponents)
+      : new Set<string>()
+
+    if (obs.isBye) {
+      byeRound = obs.roundNumber
+      if (mePre && mePre.byeCount >= maxByesPerSubject) byeLimitViolations++
+      latestRound = {
+        roundNumber: obs.roundNumber,
+        opponentName: null,
+        isBye: true,
+        isUnplayed: false,
+        isRematch: false,
+        playerPreScore,
+        opponentPreScore: null,
+        sameScoreGroup: true,
+        sameGroupAlreadyFacedCount: 0,
+        color: 'BYE',
+      }
+      continue
+    }
+
+    const oppPre = obs.opponentId ? preMap?.get(obs.opponentId) : undefined
+    const opponentPreScore = oppPre ? oppPre.points : null
+    const sameScoreGroup =
+      opponentPreScore !== null ? Math.abs(playerPreScore - opponentPreScore) < 1e-6 : true
+    const isRematch = Boolean(obs.opponentId && priorOppSet.has(obs.opponentId))
+    if (isRematch) rematchCount++
+
+    if (!obs.isUnplayed && opponentPreScore !== null && !sameScoreGroup) {
+      floatRounds.push({
+        roundNumber: obs.roundNumber,
+        playerPreScore,
+        opponentPreScore,
+        direction: playerPreScore > opponentPreScore ? 'down' : 'up',
+      })
+    }
+
+    let sameGroupAlreadyFacedCount = 0
+    if (preMap && obs.opponentId) {
+      for (const [peerId, peerSnap] of preMap.entries()) {
+        if (peerId === subjectId || peerId === obs.opponentId) continue
+        if (!activeEntityIds.has(peerId)) continue
+        if (Math.abs(peerSnap.points - playerPreScore) < 1e-6 && priorOppSet.has(peerId)) {
+          sameGroupAlreadyFacedCount++
+        }
+      }
+    }
+
+    if (obs.isOtbPlayed && (obs.assignedColor === 'W' || obs.assignedColor === 'B')) {
+      if (obs.assignedColor === 'W') whiteCount++
+      else blackCount++
+
+      const prevLast = mePre?.lastColor ?? null
+      const prevStreak = mePre?.consecutiveSameColor ?? 0
+      const prevDiff = mePre?.colorDiff ?? 0
+      const newStreak = prevLast === obs.assignedColor ? prevStreak + 1 : 1
+      const newDiff = prevDiff + (obs.assignedColor === 'W' ? 1 : -1)
+
+      if (newStreak > maxConsecutiveObserved) maxConsecutiveObserved = newStreak
+      if (newStreak >= 2) {
+        consecutiveColorRound = obs.roundNumber
+        consecutiveColorSide = obs.assignedColor
+      }
+      if (newStreak > maxConsecutive || Math.abs(newDiff) > 2) {
+        colorLimitViolations++
+      }
+    }
+
+    latestRound = {
+      roundNumber: obs.roundNumber,
+      opponentName: obs.opponentName,
+      isBye: false,
+      isUnplayed: obs.isUnplayed,
+      isRematch,
+      playerPreScore,
+      opponentPreScore,
+      sameScoreGroup,
+      sameGroupAlreadyFacedCount,
+      color: obs.assignedColor,
+    }
+  }
+
+  return {
+    latestRound,
+    totalPairedRounds: settledObs.length,
+    rematchCount,
+    floatRounds,
+    whiteCount,
+    blackCount,
+    maxConsecutiveSameColor: maxConsecutiveObserved,
+    consecutiveColorRound,
+    consecutiveColorSide,
+    colorLimitViolations,
+    byeRound,
+    byeLimitViolations,
+  }
+}
+
 /**
  * Computes sanitized, PII-free, UUID-free public tournament & player statistics.
  * Reuses the authoritative tournament standings engines directly without duplicating ranking logic.
@@ -478,9 +679,31 @@ export function buildPublicSpectatorRoster(
       }
     }
 
+    // Compute pre-round Swiss pairing snapshots once per round when Swiss Buchholz applies
+    const isIndSwiss = tournament.format === 'swiss'
+    const indPreMapsByRound = new Map<number, Map<string, PreRoundEntitySnapshot>>()
+    const activeIndIds = new Set(
+      scoped.filter((p) => p.registrationStatus !== 'withdrawn').map((p) => p.id)
+    )
+    const maxIndConsecutive = tournament.swiss?.maxConsecutiveSameColor ?? 2
+    const maxIndByes = tournament.swiss?.byeHandling?.maxByesPerTeam ?? 1
+    if (supportsBuchholz && isIndSwiss && sortedRounds.length <= 24 && scoped.length <= 600) {
+      const normalizedSwiss = {
+        ...getDefaultIndividualSwissConfig(scoped.length),
+        ...tournament.swiss,
+        points: tournament.swiss?.points ?? { win: 1, draw: 0.5, loss: 0 },
+      }
+      for (let i = 0; i < sortedRounds.length; i++) {
+        const beforeT: Tournament = { ...tournament, swiss: normalizedSwiss, rounds: sortedRounds.slice(0, i) }
+        const hMap: Map<string, IndividualSwissHistory> = computeIndividualSwissHistories(beforeT, scoped)
+        indPreMapsByRound.set(sortedRounds[i].roundNumber, hMap)
+      }
+    }
+
     const profiles: PublicPlayerProfile[] = scoped.map((p) => {
       const st = stMap.get(p.id)
       const history: PublicPlayerRoundHistory[] = []
+      const pairingObservations: PairingRoundObservation[] = []
       const colorSeq: ('W' | 'B' | '-')[] = []
       const outcomes: Array<'W' | 'D' | 'L' | null> = []
       const roundPointsByNumber = new Map<number, number>()
@@ -559,6 +782,16 @@ export function buildPublicSpectatorRoster(
               isUnplayed,
               isPending,
             })
+            pairingObservations.push({
+              roundNumber: rnd.roundNumber,
+              opponentId: oppId,
+              opponentName: opp?.fullName || null,
+              isBye,
+              isUnplayed,
+              isPending,
+              assignedColor: color,
+              isOtbPlayed: isOtb && !isBye,
+            })
             break
           }
           if (matched) break
@@ -616,6 +849,19 @@ export function buildPublicSpectatorRoster(
             finalBuchholzUsed: primaryBhCrit === 'buchholz' ? other.buchholz : other.buchholzCut1,
           }))
 
+        const entryRoundNumbers = new Set(entries.map((e) => e.roundNumber))
+        const pairingDecisions = isIndSwiss
+          ? buildSwissPairingDecisionSummary(
+              p.id,
+              activeIndIds,
+              pairingObservations,
+              indPreMapsByRound,
+              entryRoundNumbers,
+              maxIndConsecutive,
+              maxIndByes
+            )
+          : undefined
+
         buchholzBreakdown = {
           scope: 'individual',
           subjectName: p.fullName,
@@ -631,6 +877,7 @@ export function buildPublicSpectatorRoster(
           droppedRoundNumber: droppedItem?.roundNumber ?? null,
           entries,
           equalPointPeers,
+          pairingDecisions,
         }
       }
 
@@ -745,6 +992,70 @@ export function buildPublicSpectatorRoster(
   const hasTeamUnfinished = sortedRounds.some((r) =>
     r.matches.some((m) => m.awayTeamId !== null && m.games.some((g) => g.result === null || g.result === 'DISPUTED'))
   )
+
+  const teamPairingSummaryByTeamId = new Map<string, PublicPairingDecisionSummary | undefined>()
+  if (isTeamSwiss && teamBuchholzMap && sortedRounds.length <= 24) {
+    const teamColorMode = tournament.colorMode || 'alternating'
+    const playerTeamMap = new Map(players.map((pl) => [pl.id, pl.teamId]))
+    const activeTeamIds = new Set(scopedTeams.filter((t) => !t.withdrawn).map((t) => t.id))
+    const maxTeamConsecutive = tournament.swiss?.maxConsecutiveSameColor ?? 2
+    const maxTeamByes = tournament.swiss?.byeHandling?.maxByesPerTeam ?? 1
+    const teamPreMapsByRound = new Map<number, Map<string, PreRoundEntitySnapshot>>()
+
+    const normalizedTeamSwiss = {
+      ...getDefaultSwissConfig(scopedTeams.length),
+      ...tournament.swiss,
+      points: tournament.swiss?.points ?? { win: 1, draw: 0.5, loss: 0 },
+    }
+    for (let i = 0; i < sortedRounds.length; i++) {
+      const beforeT: Tournament = { ...tournament, swiss: normalizedTeamSwiss, rounds: sortedRounds.slice(0, i) }
+      const rawMap = computeSwissScores(beforeT, scopedTeams, scopedPlayers)
+      const snapMap = new Map<string, PreRoundEntitySnapshot>()
+      for (const [id, score] of rawMap.entries()) {
+        snapMap.set(id, swissScoreToPreSnapshot(score))
+      }
+      teamPreMapsByRound.set(sortedRounds[i].roundNumber, snapMap)
+    }
+
+    for (const tm of scopedTeams) {
+      const tmBh = teamBuchholzMap.get(tm.id)
+      if (!tmBh) continue
+      const tmObs: PairingRoundObservation[] = []
+      for (const rnd of sortedRounds) {
+        const m = rnd.matches.find((match) => match.homeTeamId === tm.id || match.awayTeamId === tm.id)
+        if (!m) continue
+        const evalRes = evaluateTeamMatchOutcome(m, playerTeamMap, teamColorMode)
+        const isHome = m.homeTeamId === tm.id
+        const oppId = m.awayTeamId === null ? null : isHome ? m.awayTeamId : m.homeTeamId
+        const isPending = evalRes.resolution === 'unfinished'
+        const isUnplayed = evalRes.resolution === 'unplayed'
+        const isBye = m.awayTeamId === null && !isUnplayed && !isPending
+        tmObs.push({
+          roundNumber: rnd.roundNumber,
+          opponentId: oppId,
+          opponentName: oppId ? teamMap.get(oppId)?.name || null : null,
+          isBye,
+          isUnplayed,
+          isPending,
+          assignedColor: m.awayTeamId === null ? 'BYE' : isHome ? 'W' : 'B',
+          isOtbPlayed: evalRes.hasOtbGame,
+        })
+      }
+      const tmRoundNums = new Set(tmBh.entries.map((e) => e.roundNumber))
+      teamPairingSummaryByTeamId.set(
+        tm.id,
+        buildSwissPairingDecisionSummary(
+          tm.id,
+          activeTeamIds,
+          tmObs,
+          teamPreMapsByRound,
+          tmRoundNums,
+          maxTeamConsecutive,
+          maxTeamByes
+        )
+      )
+    }
+  }
 
   const rawProfiles: PublicPlayerProfile[] = scopedPlayers.map((pl) => {
     const st = teamStMap.get(pl.id)
@@ -909,6 +1220,7 @@ export function buildPublicSpectatorRoster(
           isVirtualAdjustment: e.isVirtualAdjustment,
         })),
         equalPointPeers,
+        pairingDecisions: teamPairingSummaryByTeamId.get(pl.teamId),
       }
     }
 

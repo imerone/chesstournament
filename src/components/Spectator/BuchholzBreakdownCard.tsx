@@ -1,6 +1,6 @@
 import React from 'react'
 import { Calculator, User } from 'lucide-react'
-import type { PublicPlayerProfile } from '../../lib/spectatorDisplay'
+import type { PublicBuchholzBreakdown, PublicPairingDecisionSummary, PublicPlayerProfile } from '../../lib/spectatorDisplay'
 import { formatCriterionValue, getCriterionLabel, type SpectatorTranslations } from './spectatorHelpers'
 
 interface BuchholzBreakdownCardProps {
@@ -12,6 +12,142 @@ interface BuchholzBreakdownCardProps {
 
 function fmtNum(n: number): string {
   return Number(n.toFixed(2)).toString()
+}
+
+function fillTemplate(tpl: string, vars: Record<string, string | number>): string {
+  return tpl.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key) => String(vars[key] ?? ''))
+}
+
+/**
+ * Derives 2-4 plain-language bullet points explaining pairing decisions strictly
+ * from actual pre-round state and observed tournament pairing history.
+ */
+function buildPairingDecisionBullets(
+  pd: PublicPairingDecisionSummary,
+  scope: PublicBuchholzBreakdown['scope'],
+  sp: SpectatorTranslations
+): string[] {
+  const bullets: string[] = []
+  const wSideLabel = scope === 'team' ? sp.bhPdSideHome : sp.bhPdSideWhite
+  const bSideLabel = scope === 'team' ? sp.bhPdSideAway : sp.bhPdSideBlack
+
+  // 1. Why the latest opponent (or BYE) was selected
+  if (pd.latestRound) {
+    const lr = pd.latestRound
+    if (lr.isBye) {
+      bullets.push(
+        fillTemplate(pd.byeLimitViolations > 0 ? sp.bhPdByeRepeatLatest : sp.bhPdByeLatest, {
+          rnd: lr.roundNumber,
+          pts: fmtNum(lr.playerPreScore),
+        })
+      )
+    } else if (lr.isUnplayed) {
+      bullets.push(
+        fillTemplate(sp.bhPdUnplayedLatest, {
+          rnd: lr.roundNumber,
+          opp: lr.opponentName || '—',
+          pts: fmtNum(lr.playerPreScore),
+          oppPts: lr.opponentPreScore !== null ? fmtNum(lr.opponentPreScore) : '—',
+        })
+      )
+    } else if (lr.roundNumber === 1 && lr.sameScoreGroup) {
+      bullets.push(
+        fillTemplate(sp.bhPdR1SeedLatest, {
+          opp: lr.opponentName || '—',
+          pts: fmtNum(lr.playerPreScore),
+        })
+      )
+    } else {
+      const suffix =
+        lr.sameGroupAlreadyFacedCount > 0
+          ? fillTemplate(sp.bhPdAlreadyFacedSuffix, { count: lr.sameGroupAlreadyFacedCount })
+          : ''
+      const tpl = lr.sameScoreGroup ? sp.bhPdSameGroupLatest : sp.bhPdFloatLatest
+      bullets.push(
+        fillTemplate(tpl, {
+          rnd: lr.roundNumber,
+          opp: lr.opponentName || '—',
+          pts: fmtNum(lr.playerPreScore),
+          oppPts: lr.opponentPreScore !== null ? fmtNum(lr.opponentPreScore) : '—',
+          note: suffix,
+        })
+      )
+    }
+  }
+
+  // 2. Why the pairings were valid (or factual exceptions if recorded)
+  if (pd.totalPairedRounds > 0) {
+    const issueParts: string[] = []
+    if (pd.rematchCount > 0) issueParts.push(fillTemplate(sp.bhPdIssueRematch, { count: pd.rematchCount }))
+    if (pd.colorLimitViolations > 0) issueParts.push(fillTemplate(sp.bhPdIssueColor, { count: pd.colorLimitViolations }))
+    if (pd.byeLimitViolations > 0) issueParts.push(fillTemplate(sp.bhPdIssueBye, { count: pd.byeLimitViolations }))
+
+    if (issueParts.length === 0) {
+      bullets.push(fillTemplate(sp.bhPdValidAll, { rounds: pd.totalPairedRounds }))
+    } else {
+      bullets.push(`${fillTemplate(sp.bhPdExceptionsPrefix, { rounds: pd.totalPairedRounds })}${issueParts.join(', ')}.`)
+    }
+  }
+
+  // 3. Key pairing constraints (floats, rematch avoidance, or single BYE)
+  const floatSummary = pd.floatRounds
+    .slice(0, 2)
+    .map((f) => `${sp.bhPdRoundAbbr}${f.roundNumber}: ${fmtNum(f.playerPreScore)} vs ${fmtNum(f.opponentPreScore)}`)
+    .join(', ') + (pd.floatRounds.length > 2 ? ` +${pd.floatRounds.length - 2}` : '')
+
+  if (pd.floatRounds.length > 0 && pd.byeRound !== null && pd.latestRound?.roundNumber !== pd.byeRound) {
+    bullets.push(fillTemplate(sp.bhPdFloatsNoteWithBye, { list: floatSummary, byeRnd: pd.byeRound }))
+  } else if (pd.floatRounds.length > 0) {
+    bullets.push(fillTemplate(sp.bhPdFloatsNote, { list: floatSummary }))
+  } else if (pd.byeRound !== null && pd.latestRound?.roundNumber !== pd.byeRound) {
+    bullets.push(fillTemplate(sp.bhPdByeConstraintNote, { byeRnd: pd.byeRound }))
+  } else if (pd.totalPairedRounds >= 2 && pd.rematchCount === 0) {
+    const uniqueOpps = Math.max(0, pd.totalPairedRounds - (pd.byeRound !== null ? 1 : 0))
+    if (uniqueOpps >= 2) {
+      bullets.push(fillTemplate(sp.bhPdAvoidedRematchesNote, { count: uniqueOpps }))
+    }
+  }
+
+  // 4. Color / side balance across OTB rounds
+  if (pd.whiteCount + pd.blackCount > 0) {
+    const streakSide = pd.consecutiveColorSide === 'W' ? wSideLabel : bSideLabel
+    if (pd.colorLimitViolations > 0 && pd.consecutiveColorRound !== null) {
+      bullets.push(
+        fillTemplate(sp.bhPdColorViolation, {
+          rnd: pd.consecutiveColorRound,
+          wSide: wSideLabel,
+          bSide: bSideLabel,
+          w: pd.whiteCount,
+          b: pd.blackCount,
+          streak: pd.maxConsecutiveSameColor,
+          side: streakSide,
+        })
+      )
+    } else if (pd.maxConsecutiveSameColor >= 2 && pd.consecutiveColorRound !== null) {
+      bullets.push(
+        fillTemplate(sp.bhPdColorConsecutive, {
+          rnd: pd.consecutiveColorRound,
+          wSide: wSideLabel,
+          bSide: bSideLabel,
+          w: pd.whiteCount,
+          b: pd.blackCount,
+          streak: pd.maxConsecutiveSameColor,
+          side: streakSide,
+        })
+      )
+    } else {
+      bullets.push(
+        fillTemplate(sp.bhPdColorBalanced, {
+          wSide: wSideLabel,
+          bSide: bSideLabel,
+          w: pd.whiteCount,
+          b: pd.blackCount,
+        })
+      )
+    }
+  }
+
+  return bullets.slice(0, 4)
 }
 
 /**
@@ -36,6 +172,10 @@ export const BuchholzBreakdownCard: React.FC<BuchholzBreakdownCardProps> = ({
   const showCut1Step =
     bh.entries.length > 1 &&
     (bh.primaryBuchholzCriterion === 'buchholz_cut1' || bh.buchholzCut1 !== bh.totalBuchholz)
+  const pdBullets =
+    hasEntries && bh.pairingDecisions
+      ? buildPairingDecisionBullets(bh.pairingDecisions, bh.scope, sp)
+      : []
 
   return (
     <section
@@ -393,6 +533,45 @@ export const BuchholzBreakdownCard: React.FC<BuchholzBreakdownCardProps> = ({
               )
             })}
           </div>
+        </div>
+      )}
+
+      {/* Compact Pairing Decisions & Reasons Subsection */}
+      {pdBullets.length > 0 && (
+        <div
+          data-testid="buchholz-pairing-decisions"
+          style={{
+            padding: '6px 9px',
+            borderRadius: '8px',
+            border: '1px solid var(--border-light)',
+            backgroundColor: 'var(--bg-surface)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '4px',
+          }}
+        >
+          <div style={{ fontSize: '10px', fontWeight: 800, textTransform: 'uppercase', color: 'var(--text-tertiary)', lineHeight: 1.25 }}>
+            {sp.bhPairingDecisionsTitle}
+          </div>
+          <ul
+            data-testid="buchholz-pairing-decisions-list"
+            style={{
+              margin: 0,
+              paddingLeft: '15px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '2px',
+              fontSize: '11px',
+              lineHeight: 1.32,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            {pdBullets.map((line, idx) => (
+              <li key={idx} style={{ wordBreak: 'break-word' }}>
+                {line}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </section>

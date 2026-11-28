@@ -255,6 +255,26 @@ describe('Buchholz Transparency in Scan for Player Stats', () => {
 
     expect(bhV.equalPointPeers.some(peer => peer.name === 'Player 1')).toBe(true)
     expect(bhV.equalPointPeers.some(peer => peer.name === 'Player 2')).toBe(true)
+
+    expect(bhV.pairingDecisions).toBeDefined()
+    expect(bhV.pairingDecisions!.totalPairedRounds).toBe(2)
+    expect(bhV.pairingDecisions!.rematchCount).toBe(0)
+    expect(bhV.pairingDecisions!.colorLimitViolations).toBe(0)
+    expect(bhV.pairingDecisions!.latestRound?.roundNumber).toBe(2)
+    expect(bhV.pairingDecisions!.latestRound?.opponentName).toBe('Player 5')
+    expect(bhV.pairingDecisions!.latestRound?.sameScoreGroup).toBe(true)
+    expect(bhV.pairingDecisions!.whiteCount).toBe(2)
+    expect(bhV.pairingDecisions!.blackCount).toBe(0)
+    expect(bhV.pairingDecisions!.maxConsecutiveSameColor).toBe(2)
+
+    // Verify cross-group float tracking on Player 2 (1 pt vs 0 pt in Round 2) and BYE on Player 4
+    const ind2V = rosterV.players.find(p => p.fullName === 'Player 2')!
+    const ind4V = rosterV.players.find(p => p.fullName === 'Player 4')!
+    expect(ind2V.buchholzBreakdown!.pairingDecisions?.floatRounds).toEqual([
+      { roundNumber: 2, playerPreScore: 1, opponentPreScore: 0, direction: 'down' },
+    ])
+    expect(ind4V.buchholzBreakdown!.pairingDecisions?.latestRound?.isBye).toBe(true)
+    expect(ind4V.buchholzBreakdown!.pairingDecisions?.byeRound).toBe(2)
   })
 
   it('computes authoritative Team Swiss Buchholz breakdown (scope=team) matching calculateSwissTeamStandings and equal-point teams', () => {
@@ -285,6 +305,10 @@ describe('Buchholz Transparency in Scan for Player Stats', () => {
     expect(bh1.equalPointPeers.map(p => p.name)).toContain('Club B')
     expect(bh2.totalBuchholz).toBe(std2.buchholz)
     expect(bh2.totalBuchholz).toBeGreaterThan(bh1.totalBuchholz)
+    expect(bh1.pairingDecisions).toBeDefined()
+    expect(bh1.pairingDecisions!.totalPairedRounds).toBe(2)
+    expect(bh1.pairingDecisions!.rematchCount).toBe(0)
+    expect(bh1.pairingDecisions!.latestRound?.opponentName).toBe('Club B')
   })
 
   it('retains all buchholzBreakdown fields after sanitizePublicTournamentPayload without leaking PII keys', () => {
@@ -306,6 +330,8 @@ describe('Buchholz Transparency in Scan for Player Stats', () => {
     expect(p1.buchholzBreakdown.totalBuchholz).toBe(roster.players.find(r => r.fullName === 'Player 1')!.buchholzBreakdown!.totalBuchholz)
     expect(p1.buchholzBreakdown.entries).toHaveLength(2)
     expect(p1.buchholzBreakdown.equalPointPeers.length).toBeGreaterThanOrEqual(2)
+    expect(p1.buchholzBreakdown.pairingDecisions).toBeDefined()
+    expect(p1.buchholzBreakdown.pairingDecisions.latestRound?.opponentName).toBe('Player 5')
     for (const entry of p1.buchholzBreakdown.entries) {
       expect(entry.opponentId).toBeUndefined()
       expect(entry.teamId).toBeUndefined()
@@ -339,6 +365,16 @@ describe('Buchholz Transparency in Scan for Player Stats', () => {
       expect(html).toContain('buchholz-formula-box')
       expect(html).toContain('buchholz-standings-final')
       expect(html).toContain('buchholz-equal-points-peers')
+      expect(html).toContain('buchholz-pairing-decisions')
+      expect(html).toContain('buchholz-pairing-decisions-list')
+      expect(html.replace(/&amp;/g, '&')).toContain(tr.v3.spectator.bhPairingDecisionsTitle)
+      if (lang === 'ru') {
+        expect(html).toContain('Решения жеребьёвки и причины')
+      }
+      const listHtml = html.match(/data-testid="buchholz-pairing-decisions-list"[^>]*>([\s\S]*?)<\/ul>/)?.[1] || ''
+      const bulletCount = (listHtml.match(/<li/g) || []).length
+      expect(bulletCount).toBeGreaterThanOrEqual(2)
+      expect(bulletCount).toBeLessThanOrEqual(4)
       expect(html).toContain('Player 3')
       expect(html).toContain('Player 5')
       expect(html).toContain('Player 2')
